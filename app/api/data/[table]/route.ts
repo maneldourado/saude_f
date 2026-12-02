@@ -1,12 +1,11 @@
 import { NextResponse } from 'next/server';
-import type { RowDataPacket } from 'mysql2';
 import {
   canAccessModule,
   TABLE_READ_MODULES,
   TABLE_WRITE_MODULES,
 } from '../../../lib/modulePermissions';
 import { getAuthenticatedUser } from '../../../lib/server/auth';
-import { getMysqlPool } from '../../../lib/server/mysql';
+import { getDatabasePool } from '../../../lib/server/database';
 
 export const runtime = 'nodejs';
 
@@ -60,17 +59,17 @@ function jsonField(column: string) {
   if (!isSafeColumn(column)) {
     throw new Error('Nome de coluna inválido.');
   }
-  return `JSON_UNQUOTE(JSON_EXTRACT(payload, '$."${column}"'))`;
+  return `payload ->> '${column}'`;
 }
 
 function sqlField(column: string) {
   if (column === 'id' || column === 'created_at' || column === 'updated_at') {
-    return `\`${column}\``;
+    return `"${column}"`;
   }
   return jsonField(column);
 }
 
-function rowToRecord(row: RowDataPacket) {
+function rowToRecord(row: Record<string, unknown>) {
   const payload =
     typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
   return {
@@ -81,7 +80,7 @@ function rowToRecord(row: RowDataPacket) {
   };
 }
 
-function parseRows(rows: RowDataPacket[]) {
+function parseRows(rows: Record<string, unknown>[]) {
   return rows.map(rowToRecord);
 }
 
@@ -92,27 +91,23 @@ function getDatabaseErrorMessage(error: unknown) {
       : '';
   const message = error instanceof Error ? error.message : '';
 
-  if (message.includes('MySQL is not configured')) {
-    return 'MySQL não configurado. Revise as variáveis MYSQL_* no arquivo de ambiente e reinicie o servidor.';
+  if (message.includes('SUPABASE_DATABASE_URL')) {
+    return 'Banco não configurado. Revise SUPABASE_DATABASE_URL.';
   }
-  if (code === 'ER_ACCESS_DENIED_ERROR') {
-    return 'O MySQL recusou as credenciais. Revise MYSQL_USER e MYSQL_PASSWORD e reinicie o servidor.';
+  if (code === '28P01') {
+    return 'O Supabase recusou as credenciais do banco de dados.';
   }
   if (code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'ENOTFOUND') {
-    return 'Não foi possível conectar ao MySQL. Verifique se o serviço está ativo e confira MYSQL_HOST e MYSQL_PORT.';
+    return 'Não foi possível conectar ao banco do Supabase.';
   }
   if (
-    code === 'HANDSHAKE_SSL_ERROR' ||
     code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
     code === 'DEPTH_ZERO_SELF_SIGNED_CERT'
   ) {
-    return 'O certificado TLS do MySQL não é confiável para este servidor. Configure MYSQL_SSL_CA com o certificado CA fornecido pelo provedor; não desative a validação TLS.';
+    return 'O certificado TLS do banco não é confiável. Configure SUPABASE_DB_CA.';
   }
-  if (code === 'ER_BAD_DB_ERROR') {
-    return 'O banco configurado não existe. Importe database/schema.sql e confira MYSQL_DATABASE.';
-  }
-  if (code === 'ER_NO_SUCH_TABLE') {
-    return 'O schema do MySQL está incompleto. Importe ou atualize database/schema.sql.';
+  if (code === '42P01' || code === '3F000') {
+    return 'O schema do Supabase está incompleto. Aplique database/supabase.sql.';
   }
 
   return 'Não foi possível concluir a operação no banco de dados.';
@@ -180,7 +175,7 @@ export async function POST(
   }
 
   try {
-    const pool = getMysqlPool();
+    const pool = getDatabasePool();
     const filters = [...(body.filters ?? [])];
     if (scopedColumn && user.employeeCode) {
       filters.push({ column: scopedColumn, value: user.employeeCode });
@@ -198,8 +193,8 @@ export async function POST(
         if (filter.column === 'id' && !/^\d+$/.test(String(filter.value))) {
           return NextResponse.json({ error: 'Identificador inválido.' }, { status: 400 });
         }
-        whereParts.push(`${sqlField(filter.column)} = ?`);
         whereValues.push(filter.column === 'id' ? Number(filter.value) : String(filter.value));
+        whereParts.push(`${sqlField(filter.column)} = $${whereValues.length}`);
       }
     }
 
@@ -238,18 +233,12 @@ export async function POST(
 
       const values = payloads.map((payload) => {
         const { id: _id, created_at: _createdAt, updated_at: _updatedAt, ...record } = payload;
-        return [JSON.stringify(record)];
+        return JSON.stringify(record);
       });
 
-      const [result] = await pool.query(
-        `INSERT INTO \`${table}\` (payload) VALUES ${values.map(() => '(CAST(? AS JSON))').join(', ')}`,
-        values.flat()
-      );
-      const insertId = Number((result as { insertId: number }).insertId);
-      const ids = payloads.map((_, index) => insertId + index);
-      const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT id, payload, created_at, updated_at FROM \`${table}\` WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id`,
-        ids
+      const { rows } = await pool.query(
+        `INSERT INTO continental."${table}" (payload) VALUES ${values.map((_, i) => `($${i + 1}::jsonb)`).join(', ')} RETURNING id, payload, created_at, updated_at`,
+        values
       );
       const data = body.returning ? parseRows(rows) : null;
       return NextResponse.json({
@@ -270,27 +259,19 @@ export async function POST(
       if (entries.some(([key]) => !isSafeColumn(key))) {
         return NextResponse.json({ error: 'Campo de atualização inválido.' }, { status: 400 });
       }
-      const setSql = entries
-        .map(([key]) => `'$."${key}"', CAST(? AS JSON)`)
-        .join(', ');
-      let affectedRows = 0;
-      if (entries.length > 0) {
-        const [result] = await pool.query(
-          `UPDATE \`${table}\` SET payload = JSON_SET(payload, ${setSql}) ${whereSql}`,
-          [
-            ...entries.map(([, value]) => JSON.stringify(value)),
-            ...whereValues,
-          ]
-        );
-        affectedRows = Number((result as { affectedRows: number }).affectedRows);
+      if (isRestrictedMealUser && scopedColumn && entries.some(([key, value]) => key === scopedColumn && value !== user.employeeCode)) {
+        return NextResponse.json({ error: 'Não é permitido alterar o colaborador vinculado.' }, { status: 403 });
       }
-      if (!body.returning || affectedRows === 0) {
+      if (!entries.length) {
         return NextResponse.json({ data: body.returning ? [] : null, error: null, count: null });
       }
-      const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT id, payload, created_at, updated_at FROM \`${table}\` ${whereSql} ORDER BY id DESC LIMIT ?`,
-        [...whereValues, Math.min(affectedRows, 1000)]
+      const { rows } = await pool.query(
+        `UPDATE continental."${table}" SET payload = payload || $${whereValues.length + 1}::jsonb, updated_at = now() ${whereSql} RETURNING id, payload, created_at, updated_at`,
+        [...whereValues, JSON.stringify(Object.fromEntries(entries))]
       );
+      if (!body.returning) {
+        return NextResponse.json({ data: null, error: null, count: null });
+      }
       const data = parseRows(rows);
       return NextResponse.json({
         data: body.single ? data[0] ?? null : data,
@@ -300,13 +281,10 @@ export async function POST(
     }
 
     if (body.action === 'delete') {
-      const returningRows = body.returning
-        ? (await pool.query<RowDataPacket[]>(
-            `SELECT id, payload, created_at, updated_at FROM \`${table}\` ${whereSql} LIMIT 1000`,
-            whereValues
-          ))[0]
-        : [];
-      await pool.query(`DELETE FROM \`${table}\` ${whereSql}`, whereValues);
+      const { rows: returningRows } = await pool.query(
+        `DELETE FROM continental."${table}" ${whereSql} RETURNING id, payload, created_at, updated_at`,
+        whereValues
+      );
       return NextResponse.json({
         data: body.returning ? parseRows(returningRows) : null,
         error: null,
@@ -316,8 +294,8 @@ export async function POST(
 
     let count: number | null = null;
     if (body.count) {
-      const [countRows] = await pool.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS total FROM \`${table}\` ${whereSql}`,
+      const { rows: countRows } = await pool.query(
+        `SELECT COUNT(*) AS total FROM continental."${table}" ${whereSql}`,
         whereValues
       );
       count = Number(countRows[0]?.total ?? 0);
@@ -348,8 +326,8 @@ export async function POST(
           : 10000;
     const paginationSql =
       limit === null ? '' : ` LIMIT ${limit} OFFSET ${Math.min(offset, 1000000)}`;
-    const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, payload, created_at, updated_at FROM \`${table}\` ${whereSql}${orderSql ? ` ORDER BY ${orderSql}` : ''}${paginationSql}`,
+    const { rows } = await pool.query(
+      `SELECT id, payload, created_at, updated_at FROM continental."${table}" ${whereSql}${orderSql ? ` ORDER BY ${orderSql}` : ''}${paginationSql}`,
       whereValues
     );
     const data = parseRows(rows);
@@ -360,7 +338,7 @@ export async function POST(
       count,
     });
   } catch (error) {
-    console.error(`Erro na consulta MySQL da tabela ${table}:`, error);
+    console.error(`Erro na consulta do Supabase da tabela ${table}:`, error);
     return NextResponse.json(
       { error: getDatabaseErrorMessage(error) },
       { status: 500 }

@@ -1,9 +1,7 @@
 import { randomBytes, scryptSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import readline from 'node:readline';
 import nextEnv from '@next/env';
-import mysql from 'mysql2/promise';
+import pg from 'pg';
 
 const { loadEnvConfig } = nextEnv;
 const HASH_N = 16384;
@@ -85,75 +83,33 @@ async function main() {
 
   loadEnvConfig(process.cwd());
 
-  const { MYSQL_HOST, MYSQL_DATABASE, MYSQL_USER, MYSQL_PASSWORD } = process.env;
-  if (!MYSQL_HOST || !MYSQL_DATABASE || !MYSQL_USER || !MYSQL_PASSWORD) {
-    throw new Error(
-      'Configure MYSQL_HOST, MYSQL_DATABASE, MYSQL_USER e MYSQL_PASSWORD antes de criar a conta.'
-    );
+  if (!process.env.SUPABASE_DATABASE_URL) {
+    throw new Error('Configure SUPABASE_DATABASE_URL antes de criar a conta.');
   }
-
-  const port = Number(process.env.MYSQL_PORT || '3306');
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('MYSQL_PORT deve ser uma porta TCP válida.');
+  let url;
+  try {
+    url = new URL(process.env.SUPABASE_DATABASE_URL);
+  } catch {
+    throw new Error('SUPABASE_DATABASE_URL não é uma URL válida.');
   }
-
-  const ssl =
-    process.env.MYSQL_SSL === 'true'
-      ? {
-          rejectUnauthorized: true,
-          ...(process.env.MYSQL_SSL_CA
-            ? {
-                ca: readFileSync(
-                  path.resolve(process.cwd(), process.env.MYSQL_SSL_CA),
-                  'utf8'
-                ),
-              }
-            : {}),
-        }
-      : undefined;
-
-  const pool = mysql.createPool({
-    host: MYSQL_HOST,
-    port,
-    database: MYSQL_DATABASE,
-    user: MYSQL_USER,
-    password: MYSQL_PASSWORD,
-    waitForConnections: true,
-    connectionLimit: 2,
-    ...(ssl ? { ssl } : {}),
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname) {
+    throw new Error('SUPABASE_DATABASE_URL deve ser uma URL PostgreSQL.');
+  }
+  if (['ssl', 'sslmode', 'sslcert', 'sslkey', 'sslrootcert'].some((key) => url.searchParams.has(key))) {
+    throw new Error('Remova os parâmetros SSL da URL e configure SUPABASE_DB_CA quando necessário.');
+  }
+  const pool = new pg.Pool({
+    connectionString: process.env.SUPABASE_DATABASE_URL,
+    max: 2,
+    ssl: {
+      rejectUnauthorized: true,
+      ...(process.env.SUPABASE_DB_CA ? { ca: process.env.SUPABASE_DB_CA } : {}),
+    },
   });
 
   try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS app_users (
-        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-        username VARCHAR(64) NOT NULL,
-        display_name VARCHAR(120) NOT NULL,
-        employee_code VARCHAR(64) NULL,
-        password_hash VARCHAR(255) NOT NULL,
-        role ENUM('admin', 'user') NOT NULL DEFAULT 'user',
-        is_active TINYINT(1) NOT NULL DEFAULT 1,
-        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-        PRIMARY KEY (id),
-        UNIQUE KEY uq_app_users_username (username),
-        UNIQUE KEY uq_app_users_employee_code (employee_code),
-        KEY idx_app_users_role_active (role, is_active)
-      ) ENGINE=InnoDB
-    `);
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS app_user_module_permissions (
-        user_id BIGINT UNSIGNED NOT NULL,
-        module_id VARCHAR(32) NOT NULL,
-        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-        PRIMARY KEY (user_id, module_id),
-        CONSTRAINT fk_user_module_permissions_user
-          FOREIGN KEY (user_id) REFERENCES app_users(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB
-    `);
-
-    const [admins] = await pool.query(
-      "SELECT id FROM app_users WHERE role = 'admin' LIMIT 1"
+    const { rows: admins } = await pool.query(
+      "SELECT id FROM continental.app_users WHERE role = 'admin' LIMIT 1"
     );
     if (admins.length) {
       throw new Error(
@@ -182,9 +138,9 @@ async function main() {
       throw new Error('As senhas não coincidem.');
     }
 
-    await pool.execute(
-      `INSERT INTO app_users (username, display_name, password_hash, role)
-       VALUES (?, ?, ?, 'admin')`,
+    await pool.query(
+      `INSERT INTO continental.app_users (username, display_name, password_hash, role)
+       VALUES ($1, $2, $3, 'admin')`,
       [username, displayName, hashPassword(password)]
     );
     console.log(`Conta ADM "${username}" criada. Entre pelo formulário de login.`);

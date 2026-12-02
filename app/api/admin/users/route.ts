@@ -1,11 +1,10 @@
 import { NextResponse } from 'next/server';
-import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import {
   APP_MODULES,
   type AppModuleId,
 } from '../../../lib/modulePermissions';
 import { getAuthenticatedUser, hashPassword } from '../../../lib/server/auth';
-import { getMysqlPool } from '../../../lib/server/mysql';
+import { getDatabasePool } from '../../../lib/server/database';
 
 export const runtime = 'nodejs';
 
@@ -33,15 +32,15 @@ function isDuplicateEntry(error: unknown) {
     error &&
     typeof error === 'object' &&
     'code' in error &&
-    error.code === 'ER_DUP_ENTRY'
+    error.code === '23505'
   );
 }
 
 async function employeeExists(employeeCode: string) {
-  const pool = getMysqlPool();
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT id FROM colaboradores
-     WHERE JSON_UNQUOTE(JSON_EXTRACT(payload, '$."codigo"')) = ?
+  const pool = getDatabasePool();
+  const { rows } = await pool.query(
+    `SELECT id FROM continental.colaboradores
+     WHERE payload ->> 'codigo' = $1
      LIMIT 1`,
     [employeeCode]
   );
@@ -70,12 +69,12 @@ export async function GET() {
     const { response } = await getAdministrator();
     if (response) return response;
 
-    const pool = getMysqlPool();
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const pool = getDatabasePool();
+    const { rows } = await pool.query(
       `SELECT u.id, u.username, u.display_name, u.employee_code,
               u.role, u.is_active, p.module_id
-       FROM app_users u
-       LEFT JOIN app_user_module_permissions p ON p.user_id = u.id
+       FROM continental.app_users u
+       LEFT JOIN continental.app_user_module_permissions p ON p.user_id = u.id
        ORDER BY u.role, u.display_name, p.module_id`
     );
     const users = new Map<number, {
@@ -171,27 +170,27 @@ export async function POST(request: Request) {
       );
     }
 
-    const pool = getMysqlPool();
-    const connection = await pool.getConnection();
+    const pool = getDatabasePool();
+    const connection = await pool.connect();
     try {
-      await connection.beginTransaction();
-      const [insertResult] = await connection.execute<ResultSetHeader>(
-        `INSERT INTO app_users
+      await connection.query('BEGIN');
+      const { rows: inserted } = await connection.query(
+        `INSERT INTO continental.app_users
            (username, display_name, employee_code, password_hash, role)
-         VALUES (?, ?, ?, ?, 'user')`,
+         VALUES ($1, $2, $3, $4, 'user') RETURNING id`,
         [username, displayName, employeeCode, hashPassword(password)]
       );
       if (moduleIds.length) {
         await connection.query(
-          `INSERT INTO app_user_module_permissions (user_id, module_id)
-           VALUES ${moduleIds.map(() => '(?, ?)').join(', ')}`,
-          moduleIds.flatMap((moduleId) => [insertResult.insertId, moduleId])
+          `INSERT INTO continental.app_user_module_permissions (user_id, module_id)
+           VALUES ${moduleIds.map((_, i) => `($${i * 2 + 1}, $${i * 2 + 2})`).join(', ')}`,
+          moduleIds.flatMap((moduleId) => [inserted[0].id, moduleId])
         );
       }
-      await connection.commit();
+      await connection.query('COMMIT');
       return NextResponse.json({ created: true }, { status: 201 });
     } catch (error) {
-      await connection.rollback();
+      await connection.query('ROLLBACK');
       if (isDuplicateEntry(error)) {
         return NextResponse.json(
           { error: 'Esse nome de usuário ou vínculo de colaborador já está em uso.' },
@@ -252,9 +251,9 @@ export async function PATCH(request: Request) {
       );
     }
 
-    const pool = getMysqlPool();
-    const [targetRows] = await pool.query<RowDataPacket[]>(
-      'SELECT role FROM app_users WHERE id = ? LIMIT 1',
+    const pool = getDatabasePool();
+    const { rows: targetRows } = await pool.query(
+      'SELECT role FROM continental.app_users WHERE id = $1 LIMIT 1',
       [userId]
     );
     if (!targetRows.length) {
@@ -267,28 +266,28 @@ export async function PATCH(request: Request) {
       );
     }
 
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
-      await connection.beginTransaction();
-      await connection.execute(
-        'UPDATE app_users SET is_active = ?, employee_code = ? WHERE id = ?',
-        [body.active ? 1 : 0, employeeCode, userId]
+      await connection.query('BEGIN');
+      await connection.query(
+        'UPDATE continental.app_users SET is_active = $1, employee_code = $2, updated_at = now() WHERE id = $3',
+        [body.active, employeeCode, userId]
       );
-      await connection.execute(
-        'DELETE FROM app_user_module_permissions WHERE user_id = ?',
+      await connection.query(
+        'DELETE FROM continental.app_user_module_permissions WHERE user_id = $1',
         [userId]
       );
       if (moduleIds.length) {
         await connection.query(
-          `INSERT INTO app_user_module_permissions (user_id, module_id)
-           VALUES ${moduleIds.map(() => '(?, ?)').join(', ')}`,
+          `INSERT INTO continental.app_user_module_permissions (user_id, module_id)
+           VALUES ${moduleIds.map((_, i) => `($${i * 2 + 1}, $${i * 2 + 2})`).join(', ')}`,
           moduleIds.flatMap((moduleId) => [userId, moduleId])
         );
       }
-      await connection.commit();
+      await connection.query('COMMIT');
       return NextResponse.json({ updated: true });
     } catch (error) {
-      await connection.rollback();
+      await connection.query('ROLLBACK');
       if (isDuplicateEntry(error)) {
         return NextResponse.json(
           { error: 'Esse colaborador já está vinculado a outra conta.' },

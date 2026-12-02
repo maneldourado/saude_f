@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import type { RowDataPacket } from 'mysql2';
 import {
   createSessionToken,
   getSessionSecret,
@@ -7,7 +6,7 @@ import {
   SESSION_DURATION_SECONDS,
   verifyPassword,
 } from '../../../lib/server/auth';
-import { getMysqlPool } from '../../../lib/server/mysql';
+import { getDatabasePool } from '../../../lib/server/database';
 
 export const runtime = 'nodejs';
 
@@ -43,12 +42,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const pool = getMysqlPool();
+    const pool = getDatabasePool();
     const username = body.username.trim().toLowerCase();
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const { rows } = await pool.query(
       `SELECT id, password_hash
-       FROM app_users
-       WHERE username = ? AND is_active = 1
+       FROM continental.app_users
+       WHERE username = $1 AND is_active = true
        LIMIT 1`,
       [username]
     );
@@ -79,7 +78,7 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error('Falha ao autenticar usuário:', error);
     return NextResponse.json(
-      { error: 'Não foi possível autenticar. Verifique a conexão com o MySQL.' },
+      { error: 'Não foi possível autenticar. Verifique a conexão com o Supabase.' },
       { status: 503 }
     );
   }

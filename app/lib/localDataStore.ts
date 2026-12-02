@@ -1,3 +1,5 @@
+import { createClient } from '@supabase/supabase-js';
+
 type QueryResult = {
   data: any;
   error: Error | null;
@@ -147,20 +149,42 @@ export const localDataStore = {
             return { data: { path, fullPath: '' }, error: new Error('O arquivo excede o limite de 20 MB.') };
           }
 
-          const form = new FormData();
-          form.set('bucket', bucket);
-          form.set('key', path);
-          form.set('upsert', String(Boolean(options?.upsert)));
-          form.set('file', file);
           const response = await fetch('/api/files', {
             method: 'POST',
             credentials: 'same-origin',
-            body: form,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'prepare',
+              bucket,
+              key: path,
+              name: file instanceof File ? file.name : 'arquivo',
+              size: file.size,
+              upsert: Boolean(options?.upsert),
+            }),
           });
-          const result = await response.json();
+          const prepared = await response.json();
+          if (!response.ok) {
+            return { data: { path, fullPath: '' }, error: new Error(prepared.error ?? 'Falha ao preparar o upload.') };
+          }
+          const client = createClient(prepared.url, prepared.anonKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
+          const upload = await client.storage.from('continental-private').uploadToSignedUrl(
+            prepared.id, prepared.token, file, { contentType: 'application/octet-stream' }
+          );
+          if (upload.error) {
+            return { data: { path, fullPath: '' }, error: new Error(upload.error.message) };
+          }
+          const finish = await fetch('/api/files', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'finish', id: prepared.id }),
+          });
+          const result = await finish.json();
           return {
             data: result.data ?? { path, fullPath: '' },
-            error: response.ok ? null : new Error(result.error ?? 'Falha ao armazenar o arquivo.'),
+            error: finish.ok ? null : new Error(result.error ?? 'Falha ao armazenar o arquivo.'),
           };
         },
 

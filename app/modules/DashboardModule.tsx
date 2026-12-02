@@ -103,7 +103,7 @@ export default function DashboardModule({
           const reason =
             error instanceof Error
               ? error.message
-              : 'Erro inesperado ao consultar o MySQL.';
+              : 'Erro inesperado ao consultar o Supabase.';
           setLoadError(`${reason} Corrija a configuração e tente novamente.`);
         }
       })

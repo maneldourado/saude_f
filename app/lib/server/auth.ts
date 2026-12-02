@@ -7,9 +7,8 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import { cookies } from 'next/headers';
-import type { RowDataPacket } from 'mysql2';
 import { APP_MODULES, type AppModuleId } from '../modulePermissions';
-import { getMysqlPool } from './mysql';
+import { getDatabasePool } from './database';
 
 export const SESSION_COOKIE_NAME = 'chms_session';
 export const SESSION_DURATION_SECONDS = 8 * 60 * 60;
@@ -163,12 +162,12 @@ export async function getAuthenticatedUser(): Promise<AuthenticatedUser | null> 
   );
   if (!session) return null;
 
-  const pool = getMysqlPool();
-  const [rows] = await pool.query<RowDataPacket[]>(
+  const pool = getDatabasePool();
+  const { rows } = await pool.query(
     `SELECT u.id, u.username, u.display_name, u.employee_code, u.role, p.module_id
-     FROM app_users u
-     LEFT JOIN app_user_module_permissions p ON p.user_id = u.id
-     WHERE u.id = ? AND u.is_active = 1`,
+     FROM continental.app_users u
+     LEFT JOIN continental.app_user_module_permissions p ON p.user_id = u.id
+     WHERE u.id = $1 AND u.is_active = true`,
     [session.userId]
   );
   if (!rows.length) return null;

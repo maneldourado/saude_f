@@ -335,7 +335,7 @@ function DashboardContent() {
               color: '#6b5157',
             }}
           >
-            <strong>Falha ao carregar dados do MySQL.</strong>
+            <strong>Falha ao carregar dados do Supabase.</strong>
             <ul style={{ margin: '8px 0 0', paddingLeft: 20 }}>
               {preEmbarqueError && <li>Pré-Embarque: {preEmbarqueError}</li>}
               {bloodPressureError && <li>Pressão arterial: {bloodPressureError}</li>}

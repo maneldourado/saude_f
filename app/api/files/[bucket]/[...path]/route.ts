@@ -1,13 +1,11 @@
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 import { NextResponse } from 'next/server';
-import type { RowDataPacket } from 'mysql2';
 import {
   canAccessModule,
   FILE_BUCKET_MODULES,
 } from '../../../../lib/modulePermissions';
 import { getAuthenticatedUser } from '../../../../lib/server/auth';
-import { getMysqlPool } from '../../../../lib/server/mysql';
+import { getDatabasePool } from '../../../../lib/server/database';
+import { getStorageClient, STORAGE_BUCKET } from '../../../../lib/server/storage';
 
 export const runtime = 'nodejs';
 
@@ -40,30 +38,25 @@ export async function GET(
   }
 
   try {
-    const pool = getMysqlPool();
-    const [rows] = await pool.query<RowDataPacket[]>(
+    const pool = getDatabasePool();
+    const { rows } = await pool.query(
       `SELECT storage_name, original_name, content_type
-       FROM app_files WHERE bucket = ? AND file_key = ? LIMIT 1`,
+       FROM continental.app_files WHERE bucket = $1 AND file_key = $2 LIMIT 1`,
       [bucket, key]
     );
     if (!rows.length) {
       return NextResponse.json({ error: 'Arquivo não encontrado.' }, { status: 404 });
     }
 
-    const root = path.resolve(process.cwd(), process.env.FILE_STORAGE_DIR || 'storage/private');
-    const filePath = path.resolve(root, String(rows[0].storage_name));
-    if (path.dirname(filePath) !== root) {
-      return NextResponse.json({ error: 'Arquivo não encontrado.' }, { status: 404 });
-    }
-
-    const bytes = await readFile(filePath);
+    const { data: file, error } = await getStorageClient().storage.from(STORAGE_BUCKET).download(String(rows[0].storage_name));
+    if (error) throw error;
     const fileName = String(rows[0].original_name).replace(/["\\\r\n]/g, '_');
     const contentType = String(rows[0].content_type);
     const inline = contentType === 'application/pdf' || contentType.startsWith('image/');
-    return new NextResponse(bytes, {
+    return new NextResponse(file.stream(), {
       headers: {
         'Content-Type': contentType,
-        'Content-Length': String(bytes.byteLength),
+        'Content-Length': String(file.size),
         'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${fileName}"`,
         'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',

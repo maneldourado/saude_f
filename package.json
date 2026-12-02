@@ -1,0 +1,55 @@
+{
+  "name": "continental-saude",
+  "version": "1.0.0",
+  "description": "Sistema de Gestão de Saúde Ocupacional",
+  "author": "Continental Saúde",
+  "license": "MIT",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "create-user": "node scripts/create-user.mjs",
+    "electron:dev": "NODE_ENV=development electron electron/main.js",
+    "electron:dev:no-build": "electron electron/main.js",
+    "electron:build": "npm run build && electron-builder --project electron",
+    "electron:win": "npm run build && electron-builder --project electron --win",
+    "electron:mac": "npm run build && electron-builder --project electron --mac",
+    "electron:linux": "npm run build && electron-builder --project electron --linux"
+  },
+  "dependencies": {
+    "@e965/xlsx": "^0.20.3",
+    "@fortawesome/fontawesome-free": "^7.3.1",
+    "@types/node": "20.6.2",
+    "@types/react": "18.2.22",
+    "@types/react-dom": "18.2.7",
+    "autoprefixer": "10.4.15",
+    "eslint": "^8.57.1",
+    "eslint-config-next": "^15.5.29",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.8",
+    "mysql2": "^3.24.6",
+    "next": "^15.5.29",
+    "postcss": "^8.5.33",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "tailwindcss": "3.3.3",
+    "typescript": "5.2.2"
+  },
+  "devDependencies": {
+    "electron": "^42.11.18",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "minimatch": "11.0.9"
+    },
+    "brace-expansion@^1.1.7": "1.1.21",
+    "postcss": "$postcss",
+    "sucrase": {
+      "glob": "14.0.6"
+    }
+  }
+}

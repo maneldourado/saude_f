@@ -1,0 +1,208 @@
+.screen {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  min-height: 100vh;
+  min-height: 100svh;
+  place-items: center;
+  overflow: hidden;
+  padding: 24px;
+  background: #06336e;
+}
+
+.screen::before,
+.screen::after {
+  position: absolute;
+  z-index: -1;
+  inset: -8px;
+  content: '';
+}
+
+.screen::before {
+  background: url('/login-underwater.webp') center / cover no-repeat;
+  filter: blur(2px);
+  transform: scale(1.025);
+}
+
+.screen::after {
+  inset: 0;
+  background:
+    linear-gradient(110deg, rgba(0, 29, 76, 0.6), rgba(0, 49, 108, 0.28)),
+    radial-gradient(ellipse at 50% 45%, transparent 20%, rgba(0, 22, 65, 0.28) 100%);
+}
+
+.card {
+  position: relative;
+  z-index: 1;
+  width: min(442px, 100%);
+  padding: 30px 38px 28px;
+  border: 1px solid rgba(17, 40, 64, 0.12);
+  border-top: 7px solid #5f7893;
+  background: #fff;
+  box-shadow: 0 20px 55px rgba(0, 20, 54, 0.34);
+}
+
+.eyebrow {
+  margin: 0 0 10px;
+  color: #677f96;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 2.2px;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.title {
+  margin: 0;
+  color: #102941;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: clamp(32px, 4vw, 42px);
+  font-weight: 700;
+  letter-spacing: -1.6px;
+  line-height: 1.14;
+}
+
+.description {
+  margin: 7px 0 21px;
+  color: #657991;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.label {
+  display: block;
+  margin-bottom: 7px;
+  color: #1d344b;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.passwordField {
+  display: flex;
+  height: 44px;
+  align-items: center;
+  border: 1px solid #d2dce7;
+  background: #fff;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.usernameField {
+  margin-bottom: 16px;
+}
+
+.passwordField:focus-within {
+  border-color: #63819d;
+  box-shadow: 0 0 0 2px rgba(99, 129, 157, 0.14);
+}
+
+.lockIcon {
+  flex: 0 0 auto;
+  margin-left: 16px;
+  color: #657991;
+  font-size: 15px;
+}
+
+.passwordInput {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 12px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #1d344b;
+  font-size: 15px;
+}
+
+.passwordInput::placeholder {
+  color: #788aa0;
+  opacity: 1;
+}
+
+.visibilityToggle {
+  display: grid;
+  width: 44px;
+  height: 42px;
+  flex: 0 0 44px;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: #657991;
+}
+
+.visibilityToggle:hover {
+  color: #1d344b;
+}
+
+.submitButton {
+  display: flex;
+  width: 100%;
+  min-height: 45px;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+  border: 0;
+  background: #496a86;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  transition: background-color 140ms ease;
+}
+
+.submitButton:hover:not(:disabled) {
+  background: #3f5870;
+}
+
+.submitButton:disabled {
+  cursor: wait;
+  opacity: 0.78;
+}
+
+.error {
+  margin: 10px 0 0;
+  color: #925e67;
+  font-size: 13px;
+}
+
+.securityNote {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 29px;
+  padding-top: 19px;
+  border-top: 1px solid #d6dde4;
+  color: #697c92;
+  font-size: 12px;
+}
+
+.securityNote i {
+  font-size: 14px;
+}
+
+@media (max-width: 480px) {
+  .screen {
+    padding: 18px;
+  }
+
+  .card {
+    padding: 27px 24px 24px;
+  }
+
+  .title {
+    font-size: clamp(30px, 8vw, 36px);
+  }
+
+  .description {
+    margin-bottom: 19px;
+    font-size: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .passwordField,
+  .submitButton {
+    transition: none;
+  }
+}

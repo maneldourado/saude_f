@@ -299,6 +299,14 @@ export default function MedicationControlModule({
   const [outputNotes, setOutputNotes] = useState('');
   const [calibrationItemId, setCalibrationItemId] = useState<number | null>(null);
   const [medicationSearch, setMedicationSearch] = useState('');
+  const [medicationSuggestionsOpen, setMedicationSuggestionsOpen] = useState(false);
+  const [activeMedicationIndex, setActiveMedicationIndex] = useState(-1);
+  const normalizedMedicationSearch = medicationSearch.trim().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const medicationSuggestions = MEDICATION_CATALOG.filter((name) =>
+    name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .includes(normalizedMedicationSearch)
+  );
   const operationRef = useRef<{ fingerprint: string; id: string } | null>(null);
 
   const inventoryRequest = async (body: Record<string, unknown>, fingerprint = JSON.stringify(body)) => {
@@ -439,6 +447,9 @@ export default function MedicationControlModule({
 
   const handleMedicationSelect = (name: string) => {
     setFormName(name);
+    setMedicationSearch(name);
+    setMedicationSuggestionsOpen(false);
+    setActiveMedicationIndex(-1);
     setIsExistingMedication(
       items.some(
         (item) =>
@@ -448,6 +459,13 @@ export default function MedicationControlModule({
       )
     );
   };
+
+  useEffect(() => {
+    if (medicationSuggestionsOpen && activeMedicationIndex >= 0) {
+      document.getElementById(`medication-option-${activeMedicationIndex}`)
+        ?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [medicationSuggestionsOpen, activeMedicationIndex]);
 
   // ==================== CARREGAR DADOS ====================
   const loadItems = useCallback(async () => {
@@ -555,6 +573,8 @@ export default function MedicationControlModule({
   const resetForm = useCallback(() => {
     setFormName('');
     setMedicationSearch('');
+    setMedicationSuggestionsOpen(false);
+    setActiveMedicationIndex(-1);
     setFormCategory('medicamento');
     setFormQuantity(1);
     setFormExpiryDate('');
@@ -1959,6 +1979,7 @@ export default function MedicationControlModule({
             {formCategory === 'medicamento' && (
             <div style={{ marginBottom: '16px' }}>
               <label
+                htmlFor="medication-search"
                 style={{
                   display: 'block',
                   marginBottom: '6px',
@@ -1970,43 +1991,81 @@ export default function MedicationControlModule({
                 Medicamento *
               </label>
               <input
-                type="search"
+                id="medication-search"
+                type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={medicationSuggestionsOpen}
+                aria-controls="medication-suggestions"
+                aria-activedescendant={
+                  medicationSuggestionsOpen && activeMedicationIndex >= 0
+                    ? `medication-option-${activeMedicationIndex}` : undefined
+                }
                 aria-label="Pesquisar medicamento"
-                placeholder="Pesquisar medicamento..."
+                placeholder="Digite o nome do medicamento..."
+                autoComplete="off"
                 value={medicationSearch}
-                onChange={(e) => setMedicationSearch(e.target.value)}
+                onFocus={() => setMedicationSuggestionsOpen(true)}
+                onBlur={() => {
+                  setMedicationSuggestionsOpen(false);
+                  setActiveMedicationIndex(-1);
+                }}
+                onChange={(e) => {
+                  setMedicationSearch(e.target.value);
+                  setFormName('');
+                  setIsExistingMedication(false);
+                  setMedicationSuggestionsOpen(true);
+                  setActiveMedicationIndex(-1);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setMedicationSuggestionsOpen(false);
+                    setActiveMedicationIndex(-1);
+                  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setMedicationSuggestionsOpen(true);
+                    if (medicationSuggestions.length) {
+                      setActiveMedicationIndex(e.key === 'ArrowDown'
+                        ? Math.min(activeMedicationIndex + 1, medicationSuggestions.length - 1)
+                        : activeMedicationIndex <= 0 ? medicationSuggestions.length - 1 : activeMedicationIndex - 1);
+                    }
+                  } else if (e.key === 'Enter' && medicationSuggestionsOpen &&
+                    (activeMedicationIndex >= 0 || medicationSuggestions.length === 1)) {
+                    e.preventDefault();
+                    handleMedicationSelect(medicationSuggestions[Math.max(activeMedicationIndex, 0)]);
+                  }
+                }}
                 style={{
                   width: '100%',
                   padding: '10px 12px',
-                  marginBottom: '8px',
                   border: `1px solid ${colors.border}`,
                   fontSize: '14px',
                 }}
               />
-              <select
-                value={formCategory === 'medicamento' ? formName : ''}
-                onChange={(e) => handleMedicationSelect(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  border: `1px solid ${colors.border}`,
-                  fontSize: '14px',
-                  background: colors.white,
-                  color: colors.textPrimary,
-                }}
-              >
-                <option value="">Selecione um medicamento cadastrado</option>
-                {MEDICATION_CATALOG.filter((name) =>
-                  name === formName ||
-                  name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes(
-                    medicationSearch.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-                  )
-                ).map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
+              {medicationSuggestionsOpen && (
+                medicationSuggestions.length ? (
+                  <ul id="medication-suggestions" role="listbox" aria-label="Medicamentos encontrados"
+                    style={{
+                      listStyle: 'none', margin: 0, padding: 0, maxHeight: '180px',
+                      overflowY: 'auto', border: `1px solid ${colors.border}`, background: colors.white,
+                    }}>
+                    {medicationSuggestions.map((name, index) => (
+                      <li key={name} id={`medication-option-${index}`} role="option"
+                        aria-selected={index === activeMedicationIndex}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleMedicationSelect(name)}
+                        style={{
+                          padding: '9px 12px', cursor: 'pointer', fontSize: '14px',
+                          background: index === activeMedicationIndex ? colors.accentSoft : colors.white,
+                        }}>
+                        {name}
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p role="status" style={{ fontSize: '13px', color: colors.textSecondary }}>
+                  Nenhum medicamento encontrado.
+                </p>
+              )}
             </div>
             )}
 
@@ -2104,6 +2163,8 @@ export default function MedicationControlModule({
                     setFormCategory(e.target.value);
                     setFormName('');
                     setMedicationSearch('');
+                    setMedicationSuggestionsOpen(false);
+                    setActiveMedicationIndex(-1);
                     setFormExpiryDate('');
                     setFormBatch('');
                     setFormEquipmentCertificate('');

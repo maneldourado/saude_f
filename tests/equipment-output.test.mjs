@@ -203,7 +203,7 @@ test('history resolves legacy item names and displays certificate snapshots', as
   assert.doesNotMatch(text(tree), /Item removido/);
 });
 
-test('medication search filters the catalog without losing the selection', () => {
+test('medication suggestions appear while typing and can be selected', () => {
   const { render, state } = renderOutput([], null);
   state[11] = false;
   state[10] = true;
@@ -211,18 +211,28 @@ test('medication search filters the catalog without losing the selection', () =>
   const search = findElements(tree, (element) => element.props['aria-label'] === 'Pesquisar medicamento')[0];
   search.props.onChange({ target: { value: 'alcool' } });
   tree = render();
-  let select = findElements(tree, (element) => element.type === 'select' &&
-    text(element).includes('Selecione um medicamento cadastrado'))[0];
-  assert.match(text(select), /Álcool 70%/);
-  assert.doesNotMatch(text(select), /Aspirina/);
-  select.props.onChange({ target: { value: 'Álcool 70% 100 ml' } });
+  let list = findElements(tree, (element) => element.props.role === 'listbox')[0];
+  assert.match(text(list), /Álcool 70%/);
+  assert.doesNotMatch(text(list), /Aspirina/);
+  findElements(list, (element) => element.props.role === 'option')[0].props.onClick();
   tree = render();
-  findElements(tree, (element) => element.props['aria-label'] === 'Pesquisar medicamento')[0]
-    .props.onChange({ target: { value: 'aspirina' } });
+  let input = findElements(tree, (element) => element.props['aria-label'] === 'Pesquisar medicamento')[0];
+  assert.equal(input.props.value, 'Álcool 70% 100 ml');
+  assert.equal(findElements(tree, (element) => element.props.role === 'listbox').length, 0);
+  input.props.onChange({ target: { value: 'aspirina' } });
   tree = render();
-  select = findElements(tree, (element) => element.type === 'select' &&
-    text(element).includes('Selecione um medicamento cadastrado'))[0];
-  assert.equal(select.props.value, 'Álcool 70% 100 ml');
-  assert.match(text(select), /Álcool 70%/);
-  assert.match(text(select), /Aspirina/);
+  list = findElements(tree, (element) => element.props.role === 'listbox')[0];
+  assert.match(text(list), /Aspirina/);
+  assert.doesNotMatch(text(list), /Álcool/);
+  input = findElements(tree, (element) => element.props.role === 'combobox')[0];
+  input.props.onKeyDown({ key: 'ArrowDown', preventDefault() {} });
+  tree = render();
+  input = findElements(tree, (element) => element.props.role === 'combobox')[0];
+  input.props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  tree = render();
+  assert.equal(findElements(tree, (element) => element.props.role === 'combobox')[0].props.value, 'Aspirina infantil 100 mg');
+  findElements(tree, (element) => element.props.role === 'combobox')[0]
+    .props.onChange({ target: { value: 'nao existe' } });
+  tree = render();
+  assert.match(text(tree), /Nenhum medicamento encontrado/);
 });

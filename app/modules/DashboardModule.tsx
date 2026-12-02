@@ -84,6 +84,19 @@ export default function DashboardModule({
     const tabelas = ['atestados', 'certificados', 'vacinacao', 'pre_embarque', 'registros_refeicoes', 'emergency_kits', 'pre_mer_avaliacoes'];
     const setters = [setAtestadosCount, setCertificadosCount, setVacinasCount, setPreEmbarqueCount, setRefeicoesCount, setMedicamentosCount, setPreMerCount];
     await Promise.all(tabelas.map(async (t, i) => {
+      if (t === 'emergency_kits') {
+        let total = 0;
+        let page = 0;
+        while (true) {
+          const { data, error } = await localDataStore.from(t).select('*').order('id').range(page * 1000, page * 1000 + 999);
+          if (error) throw error;
+          total += (data || []).filter((item: { archived?: boolean }) => !item.archived).length;
+          if (!data || data.length < 1000) break;
+          page++;
+        }
+        setters[i](total);
+        return;
+      }
       const { count } = await localDataStore.from(t).select('*', { count: 'exact', head: true });
       if (count !== null) setters[i](count);
     }));

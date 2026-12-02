@@ -4,6 +4,10 @@
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { localDataStore } from '../lib/localDataStore';
 import { EQUIPMENT_FILE_BUCKET } from '../lib/fileBuckets';
+import {
+  availableEquipmentCertificates,
+  equipmentGroupKey,
+} from '../lib/equipmentInventory';
 import LoadingIndicator from '../components/LoadingIndicator';
 
 // Paleta de cores consistente com o restante do sistema
@@ -36,7 +40,7 @@ const colors = {
 
 // Interfaces
 interface MedicationItem {
-  id: string;
+  id: number;
   name: string;
   category: string;
   quantity: number;
@@ -53,19 +57,43 @@ interface MedicationItem {
 }
 
 interface Movement {
-  id: string;
-  item_id: string;
-  type: 'in' | 'out' | 'discard';
+  id: number;
+  item_id: number;
+  type: 'in' | 'out' | 'discard' | 'calibration' | 'removed';
   quantity: number;
   destination?: string;
   batch?: string;
   notes?: string;
   created_at: string;
   item_name?: string;
+  source?: string;
+  certificado_calibracao?: string;
+  certificado_url?: string;
+  previous_certificado_calibracao?: string;
+  previous_certificado_url?: string;
 }
 
 interface MedicationControlModuleProps {
   styles: any;
+}
+
+class InventoryRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+async function loadInventoryRows(table: 'emergency_kits' | 'movements') {
+  const rows: any[] = [];
+  for (let page = 0; ; page++) {
+    if (page * 1000 > 1000000) throw new Error('Limite de paginação do histórico excedido.');
+    const { data, error } = await localDataStore.from(table).select('*')
+      .order('created_at', { ascending: false }).order('id', { ascending: false })
+      .range(page * 1000, page * 1000 + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) return rows;
+  }
 }
 
 // Constantes
@@ -155,11 +183,14 @@ const getDaysUntilExpiry = (expiryDate: string) => {
     : new Date(expiryDate).setHours(0, 0, 0, 0);
   if (!Number.isFinite(expiryDay)) return Number.POSITIVE_INFINITY;
 
-  const today = new Date();
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date());
+  const part = (type: string) => Number(parts.find((value) => value.type === type)?.value);
   const todayDay = Date.UTC(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate()
+    part('year'),
+    part('month') - 1,
+    part('day')
   );
   return Math.round((expiryDay - todayDay) / 86400000);
 };
@@ -226,13 +257,13 @@ export default function MedicationControlModule({
   const [showOutputModal, setShowOutputModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showGeneralHistoryModal, setShowGeneralHistoryModal] = useState(false);
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
   const [selectedBatch, setSelectedBatch] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Filtros do histórico geral
   const [historyFilterType, setHistoryFilterType] = useState<
-    'all' | 'in' | 'out' | 'discard'
+    'all' | 'in' | 'out' | 'discard' | 'calibration' | 'removed'
   >('all');
   const [historyFilterDestination, setHistoryFilterDestination] =
     useState('all');
@@ -264,8 +295,43 @@ export default function MedicationControlModule({
   const [outputAction, setOutputAction] = useState<'send' | 'discard'>('send');
   const [outputQuantity, setOutputQuantity] = useState(1);
   const [outputDestination, setOutputDestination] = useState('');
-  const [outputBatch, setOutputBatch] = useState('');
+  const [, setOutputBatch] = useState('');
   const [outputNotes, setOutputNotes] = useState('');
+  const [calibrationItemId, setCalibrationItemId] = useState<number | null>(null);
+  const operationRef = useRef<{ fingerprint: string; id: string } | null>(null);
+
+  const inventoryRequest = async (body: Record<string, unknown>, fingerprint = JSON.stringify(body)) => {
+    if (operationRef.current?.fingerprint !== fingerprint) {
+      operationRef.current = { fingerprint, id: crypto.randomUUID() };
+    }
+    const response = await fetch('/api/inventory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, operationId: operationRef.current.id }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new InventoryRequestError(result.error || 'Não foi possível concluir a operação.', response.status);
+    operationRef.current = null;
+    return result as { replayed?: boolean };
+  };
+
+  const uploadCertificate = async (file: File) => {
+    const extension = file.name.split('.').pop()?.toLowerCase();
+    const key = `equipment-certificates/${Date.now()}-${Math.random().toString(36).slice(2)}.${extension}`;
+    const storage = localDataStore.storage.from(EQUIPMENT_FILE_BUCKET);
+    const result = await storage.upload(key, file);
+    if (result.error) throw result.error;
+    return { key, url: storage.getPublicUrl(key).data.publicUrl };
+  };
+
+  const removeDuplicateUpload = async (key: string) => {
+    try {
+      const cleanup = await localDataStore.storage.from(EQUIPMENT_FILE_BUCKET).remove([key]);
+      if (cleanup.error) throw cleanup.error;
+    } catch (error) {
+      console.error('Erro ao remover upload duplicado:', error);
+    }
+  };
 
   // ==================== FUNÇÕES AUXILIARES ====================
   const calculateStatus = useCallback(
@@ -316,7 +382,7 @@ export default function MedicationControlModule({
     const groups: { [key: string]: GroupedItem } = {};
 
     sectionItems.forEach((item) => {
-      const groupKey = JSON.stringify([item.name, item.location]);
+      const groupKey = JSON.stringify([item.name, item.location, item.category]);
       if (!groups[groupKey]) {
         groups[groupKey] = {
           name: item.name,
@@ -329,7 +395,9 @@ export default function MedicationControlModule({
       }
 
       const group = groups[groupKey];
-      const batchKey = item.batch || 'sem_lote';
+      const batchKey = item.category === 'equipamento'
+        ? equipmentGroupKey(item)
+        : item.batch || 'sem_lote';
       const existingBatch = group.batches.find((b) => b.batch === batchKey);
 
       if (existingBatch) {
@@ -340,7 +408,9 @@ export default function MedicationControlModule({
           batch: batchKey,
           items: [item],
           totalQuantity: item.quantity,
-          expiryDate: item.expiryDate,
+          expiryDate: item.category === 'equipamento'
+            ? item.data_proxima_calibracao || ''
+            : item.expiryDate,
           status: item.status,
         });
       }
@@ -383,15 +453,10 @@ export default function MedicationControlModule({
     setLoading(true);
     setError(null);
     try {
-      const { data, error: dataError } = await localDataStore
-        .from('emergency_kits')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (dataError) throw dataError;
+      const data = await loadInventoryRows('emergency_kits');
 
       if (data) {
-        const formattedItems = data.map((item: any) => ({
+        const formattedItems = data.filter((item: any) => !item.archived).map((item: any) => ({
           id: item.id,
           name: item.name,
           category: item.category,
@@ -399,7 +464,9 @@ export default function MedicationControlModule({
           expiryDate: item.expiry_date,
           location: item.location,
           lastInspection: item.last_inspection,
-          status: calculateStatus(item.expiry_date),
+          status: item.category === 'equipamento' && !item.data_proxima_calibracao
+            ? 'warning'
+            : calculateStatus(item.category === 'equipamento' ? item.data_proxima_calibracao : item.expiry_date),
           batch: item.batch,
           notes: item.notes,
           certificado_calibracao: item.certificado_calibracao,
@@ -419,34 +486,35 @@ export default function MedicationControlModule({
 
   const loadMovements = useCallback(async () => {
     try {
-      const { data, error: dataError } = await localDataStore
-        .from('movements')
-        .select(
-          `
-          *,
-          emergency_kits (name)
-        `
-        )
-        .order('created_at', { ascending: false });
-
-      if (dataError) throw dataError;
+      const [data, itemData] = await Promise.all([
+        loadInventoryRows('movements'), loadInventoryRows('emergency_kits'),
+      ]);
 
       if (data) {
+        const names = new Map<number, string>(
+          itemData.map((item: any) => [Number(item.id), item.name])
+        );
         const formattedMovements = data.map((mov: any) => ({
           id: mov.id,
-          item_id: mov.item_id,
+          item_id: Number(mov.item_id),
           type: mov.type,
           quantity: mov.quantity,
           destination: mov.destination,
           batch: mov.batch,
           notes: mov.notes,
           created_at: mov.created_at,
-          item_name: mov.emergency_kits?.name || 'Item removido',
+          item_name: mov.item_name || names.get(Number(mov.item_id)) || 'Item removido',
+          source: mov.source,
+          certificado_calibracao: mov.certificado_calibracao,
+          certificado_url: mov.certificado_url,
+          previous_certificado_calibracao: mov.previous_certificado_calibracao,
+          previous_certificado_url: mov.previous_certificado_url,
         }));
         setMovements(formattedMovements);
       }
     } catch (error) {
       console.error('Erro ao carregar movimentações:', error);
+      setError('Não foi possível carregar o histórico de movimentações.');
     }
   }, []);
 
@@ -556,193 +624,42 @@ export default function MedicationControlModule({
       return;
     }
 
-    let uploadedCertificateKey: string | null = null;
-    let itemPersisted = false;
+    let uploaded: { key: string; url: string } | null = null;
     try {
       setSaving(true);
       setError(null);
-
-      let certificateUrl = '';
-      if (formCategory === 'equipamento') {
-        const certificateFile = formEquipmentCertificateFile;
-        if (!certificateFile) {
-          throw new Error('Anexe o documento do certificado.');
-        }
-        const extension = certificateFile.name.split('.').pop()?.toLowerCase();
-        const fileKey = `equipment-certificates/${Date.now()}-${Math.random()
-          .toString(36)
-          .slice(2)}.${extension}`;
-        const { error: uploadError } = await localDataStore.storage
-          .from(EQUIPMENT_FILE_BUCKET)
-          .upload(fileKey, certificateFile);
-        if (uploadError) throw uploadError;
-        uploadedCertificateKey = fileKey;
-        certificateUrl = localDataStore.storage
-          .from(EQUIPMENT_FILE_BUCKET)
-          .getPublicUrl(fileKey).data.publicUrl;
-      }
-
-      const equipmentDetails =
-        formCategory === 'equipamento'
-          ? {
-              certificado_calibracao: formEquipmentCertificate.trim(),
-              certificado_url: certificateUrl,
-              data_calibragem: formEquipmentCalibrationDate,
-              data_proxima_calibracao: formEquipmentNextCalibrationDate,
-            }
-          : {};
-      const expiryDate = formCategory === 'equipamento' ? '' : formExpiryDate;
-
-      if (isExistingMedication) {
-        const existingItem = items.find(
-          (i) =>
-            i.name === formName.trim() &&
-            i.location === formLocation.trim() &&
-            (i.batch || null) === (formBatch.trim() || null)
-        );
-
-        if (existingItem) {
-          const newQuantity = existingItem.quantity + formQuantity;
-          const { error: updateError } = await localDataStore
-            .from('emergency_kits')
-            .update({
-              quantity: newQuantity,
-              expiry_date: expiryDate,
-              ...equipmentDetails,
-            })
-            .eq('id', existingItem.id);
-
-          if (updateError) throw updateError;
-          itemPersisted = true;
-
-          const { error: movError } = await localDataStore.from('movements').insert([
-            {
-              item_id: existingItem.id,
-              type: 'in',
-              quantity: formQuantity,
-              batch: formBatch.trim() || null,
-              notes: `Adição de lote - ${formBatch.trim() || 'Sem lote'}`,
-            },
-          ]);
-
-          if (movError) throw movError;
-
-          setSuccessMessage(`Lote adicionado com sucesso a "${formName}"!`);
-        } else {
-          const { data: itemData, error: insertError } = await localDataStore
-            .from('emergency_kits')
-            .insert([
-              {
-                name: formName.trim(),
-                category: formCategory,
-                quantity: formQuantity,
-                expiry_date: expiryDate,
-                location: formLocation.trim(),
-                last_inspection: new Date().toISOString().split('T')[0],
-                batch: formBatch.trim() || null,
-                ...equipmentDetails,
-                notes:
-                  formNotes.trim() ||
-                  `Lote adicionado - ${formBatch.trim() || 'Sem lote'}`,
-              },
-            ])
-            .select()
-            .single();
-
-          if (insertError) throw insertError;
-          itemPersisted = true;
-
-          if (itemData) {
-            const { error: movError } = await localDataStore
-              .from('movements')
-              .insert([
-                {
-                  item_id: itemData.id,
-                  type: 'in',
-                  quantity: formQuantity,
-                  batch: formBatch.trim() || null,
-                  notes: `Novo lote para ${formName} - ${
-                    formBatch.trim() || 'Sem lote'
-                  }`,
-                },
-              ]);
-
-            if (movError) throw movError;
-          }
-
-          setSuccessMessage(`Novo lote adicionado a "${formName}"!`);
-        }
-      } else {
-        const { data: itemData, error: insertError } = await localDataStore
-          .from('emergency_kits')
-          .insert([
-            {
-              name: formName.trim(),
-              category: formCategory,
-              quantity: formQuantity,
-              expiry_date: expiryDate,
-              location: formLocation.trim(),
-              last_inspection: new Date().toISOString().split('T')[0],
-              batch: formBatch.trim() || null,
-              ...equipmentDetails,
-              notes: formNotes.trim() || null,
-            },
-          ])
-          .select()
-          .single();
-
-        if (insertError) throw insertError;
-        itemPersisted = true;
-
-        if (itemData) {
-          const { error: movError } = await localDataStore.from('movements').insert([
-            {
-              item_id: itemData.id,
-              type: 'in',
-              quantity: formQuantity,
-              batch: formBatch.trim() || null,
-              notes: 'Entrada inicial',
-            },
-          ]);
-
-          if (movError) throw movError;
-        }
-
-        setSuccessMessage(
-          formCategory === 'equipamento'
-            ? `Equipamento "${formName}" adicionado com sucesso!`
-            : `Medicamento "${formName}" adicionado com sucesso!`
-        );
-      }
-
+      const item = {
+        name: formName.trim(), category: formCategory, quantity: formQuantity,
+        expiry_date: formExpiryDate, location: formLocation.trim(),
+        batch: formCategory === 'equipamento' ? null : formBatch.trim() || null,
+        notes: formNotes.trim(),
+        ...(formCategory === 'equipamento' ? {
+          certificado_calibracao: formEquipmentCertificate.trim(),
+          data_calibragem: formEquipmentCalibrationDate,
+          data_proxima_calibracao: formEquipmentNextCalibrationDate,
+        } : {}),
+      };
+      const fingerprint = JSON.stringify({ action: 'add', item, file: formEquipmentCertificateFile &&
+        [formEquipmentCertificateFile.name, formEquipmentCertificateFile.size, formEquipmentCertificateFile.lastModified] });
+      uploaded = formCategory === 'equipamento' && formEquipmentCertificateFile
+        ? await uploadCertificate(formEquipmentCertificateFile) : null;
+      const result = await inventoryRequest({
+        action: 'add', item: { ...item, ...(uploaded ? { certificado_url: uploaded.url } : {}) },
+      }, fingerprint);
+      if (result.replayed && uploaded) await removeDuplicateUpload(uploaded.key);
+      setSuccessMessage(`Item "${formName}" cadastrado com sucesso!`);
       setTimeout(() => setSuccessMessage(null), 3000);
-
       resetForm();
       setShowAddModal(false);
       await loadItems();
       await loadMovements();
     } catch (error) {
       console.error('Erro ao salvar:', error);
-      if (uploadedCertificateKey && !itemPersisted) {
-        try {
-          const { error: cleanupError } = await localDataStore.storage
-            .from(EQUIPMENT_FILE_BUCKET)
-            .remove([uploadedCertificateKey]);
-          if (cleanupError) {
-            console.error(
-              'Erro ao remover certificado sem item associado:',
-              cleanupError
-            );
-          }
-        } catch (cleanupError) {
-          console.error(
-            'Erro ao remover certificado sem item associado:',
-            cleanupError
-          );
-        }
+      if (uploaded && error instanceof InventoryRequestError && error.status >= 400 && error.status < 500) {
+        await removeDuplicateUpload(uploaded.key);
       }
       setError(
-        error instanceof Error ? error.message : 'Erro ao salvar. Tente novamente.'
+        error instanceof Error ? error.message : 'Erro ao salvar. Tente novamente com os mesmos dados.'
       );
     } finally {
       setSaving(false);
@@ -755,7 +672,7 @@ export default function MedicationControlModule({
 
     const item = items.find((i) => i.id === selectedItemId);
     if (!item) return;
-    const restricted = isExpiryRestricted(item.expiryDate);
+    const restricted = item.category !== 'equipamento' && isExpiryRestricted(item.expiryDate);
 
     if (outputAction === 'send' && restricted) {
       setError(EXPIRY_WARNING_MESSAGE);
@@ -765,11 +682,9 @@ export default function MedicationControlModule({
       setError('O descarte só é permitido para medicamentos vencidos ou a vencer em até 60 dias.');
       return;
     }
-    if (
-      outputAction === 'send' &&
-      isServiceFront(item.location, serviceFronts)
-    ) {
-      setError('O envio para frentes deve ser feito a partir de um estoque da base.');
+    if (outputAction === 'send' && item.category === 'equipamento' &&
+        (!item.data_proxima_calibracao || getDaysUntilExpiry(item.data_proxima_calibracao) < 0)) {
+      setError('Atualize a calibração vencida ou ausente antes do envio.');
       return;
     }
 
@@ -796,74 +711,16 @@ export default function MedicationControlModule({
       setSaving(true);
       setError(null);
 
-      const newQuantity = item.quantity - outputQuantity;
-      const batch = outputBatch.trim() || item.batch || null;
-      const { error: updateError } = await localDataStore
-        .from('emergency_kits')
-        .update({
-          quantity: newQuantity,
-          batch,
-        })
-        .eq('id', selectedItemId);
-
-      if (updateError) throw updateError;
-
-      if (outputAction === 'send') {
-        const destinationItem = items.find(
-          (existing) =>
-            existing.id !== item.id &&
-            existing.name === item.name &&
-            existing.location === outputDestination &&
-            existing.batch === batch &&
-            existing.expiryDate === item.expiryDate
-        );
-
-        if (destinationItem) {
-          const { error: destinationError } = await localDataStore
-            .from('emergency_kits')
-            .update({ quantity: destinationItem.quantity + outputQuantity })
-            .eq('id', destinationItem.id);
-          if (destinationError) throw destinationError;
-        } else {
-          const { error: destinationError } = await localDataStore
-            .from('emergency_kits')
-            .insert([
-              {
-                name: item.name,
-                category: item.category,
-                quantity: outputQuantity,
-                expiry_date: item.expiryDate,
-                location: outputDestination,
-                last_inspection: new Date().toISOString().split('T')[0],
-                batch,
-                notes: item.notes || null,
-              },
-            ]);
-          if (destinationError) throw destinationError;
-        }
-      }
-
-      const { error: movError } = await localDataStore.from('movements').insert([
-        {
-          item_id: selectedItemId,
-          type: outputAction === 'discard' ? 'discard' : 'out',
-          quantity: outputQuantity,
-          destination: outputAction === 'discard' ? 'Descarte' : outputDestination,
-          batch,
-          notes:
-            outputNotes.trim() ||
-            (outputAction === 'discard'
-              ? 'Descarte por vencimento'
-              : `Transferência para ${outputDestination}`),
-        },
-      ]);
-
-      if (movError) throw movError;
+      const isEquipment = item.category === 'equipamento';
+      await inventoryRequest({
+        action: outputAction, itemId: selectedItemId, quantity: outputQuantity,
+        destination: outputDestination, notes: outputNotes.trim(),
+      });
 
       setSuccessMessage(
         outputAction === 'discard'
           ? 'Descarte registrado com sucesso.'
-          : `Medicamento enviado para ${outputDestination}.`
+          : `${isEquipment ? 'Equipamento' : 'Medicamento'} enviado para ${outputDestination}.`
       );
       setTimeout(() => setSuccessMessage(null), 3000);
 
@@ -879,42 +736,71 @@ export default function MedicationControlModule({
       await loadMovements();
     } catch (error) {
       console.error('Erro ao registrar saída:', error);
-      setError('Erro ao registrar saída. Tente novamente.');
+      await loadItems();
+      setError(error instanceof Error ? error.message : 'Erro ao registrar saída. Tente novamente.');
     } finally {
       setSaving(false);
     }
   };
 
-  // ==================== DELETAR ITEM ====================
-  const handleDeleteItem = async (id: string) => {
-    if (!window.confirm('Tem certeza que deseja excluir este medicamento?'))
+  const handleCalibration = async () => {
+    if (!calibrationItemId) return;
+    if (!formEquipmentCertificate.trim() || !formEquipmentCalibrationDate ||
+        !formEquipmentNextCalibrationDate ||
+        formEquipmentNextCalibrationDate < formEquipmentCalibrationDate ||
+        !isValidCertificateFile(formEquipmentCertificateFile)) {
+      setError('Informe certificado, arquivo e datas de calibração válidas.');
+      return;
+    }
+    let uploaded: { key: string; url: string } | null = null;
+    try {
+      setSaving(true);
+      setError(null);
+      const file = formEquipmentCertificateFile;
+      if (!file) throw new Error('Anexe o certificado.');
+      const data = {
+        action: 'calibrate', itemId: calibrationItemId,
+        certificado_calibracao: formEquipmentCertificate.trim(),
+        data_calibragem: formEquipmentCalibrationDate,
+        data_proxima_calibracao: formEquipmentNextCalibrationDate,
+      };
+      const fingerprint = JSON.stringify({ ...data, file: [file.name, file.size, file.lastModified] });
+      uploaded = await uploadCertificate(file);
+      const result = await inventoryRequest({ ...data, certificado_url: uploaded.url }, fingerprint);
+      if (result.replayed) await removeDuplicateUpload(uploaded.key);
+      setCalibrationItemId(null);
+      resetForm();
+      setSuccessMessage('Calibração atualizada. O histórico anterior foi preservado.');
+      await loadItems();
+      await loadMovements();
+    } catch (error) {
+      console.error('Erro ao atualizar calibração:', error);
+      if (uploaded && error instanceof InventoryRequestError && error.status >= 400 && error.status < 500) {
+        await removeDuplicateUpload(uploaded.key);
+      }
+      setError(error instanceof Error ? error.message : 'Erro ao atualizar calibração.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ==================== ARQUIVAR ITEM ====================
+  const handleDeleteItem = async (id: number) => {
+    if (!window.confirm('Arquivar este item e retirar sua quantidade do estoque? O histórico será preservado.'))
       return;
 
     try {
       setError(null);
 
-      const { error: movError } = await localDataStore
-        .from('movements')
-        .delete()
-        .eq('item_id', id);
-
-      if (movError) throw movError;
-
-      const { error: deleteError } = await localDataStore
-        .from('emergency_kits')
-        .delete()
-        .eq('id', id);
-
-      if (deleteError) throw deleteError;
-
-      setSuccessMessage('Medicamento excluído com sucesso!');
+      await inventoryRequest({ action: 'archive', itemId: id });
+      setSuccessMessage('Item arquivado com sucesso! Histórico preservado.');
       setTimeout(() => setSuccessMessage(null), 3000);
 
       await loadItems();
       await loadMovements();
     } catch (error) {
       console.error('Erro ao deletar:', error);
-      setError('Erro ao deletar o medicamento. Tente novamente.');
+      setError(error instanceof Error ? error.message : 'Erro ao arquivar o item.');
     }
   };
 
@@ -956,7 +842,13 @@ export default function MedicationControlModule({
     return groupedItems.filter((group) => {
       const matchesSearch =
         group.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        group.location.toLowerCase().includes(searchTerm.toLowerCase());
+        group.location.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        group.batches.some((batch) =>
+          batch.items.some((item) =>
+            (item.category === 'equipamento' ? item.certificado_calibracao : item.batch)
+              ?.toLowerCase().includes(searchTerm.toLowerCase())
+          )
+        );
       const matchesStatus =
         filterStatus === 'all' || group.status === filterStatus;
       return matchesSearch && matchesStatus;
@@ -970,11 +862,7 @@ export default function MedicationControlModule({
         return false;
 
       if (historyFilterDestination !== 'all') {
-        if (mov.type === 'out') {
-          if (mov.destination !== historyFilterDestination) return false;
-        } else {
-          return false;
-        }
+        if (mov.destination !== historyFilterDestination) return false;
       }
 
       if (historyStartDate) {
@@ -992,10 +880,14 @@ export default function MedicationControlModule({
         const itemName = (mov.item_name || '').toLowerCase();
         const dest = (mov.destination || '').toLowerCase();
         const batch = (mov.batch || '').toLowerCase();
+        const certificate = (mov.certificado_calibracao || '').toLowerCase();
+        const previousCertificate = (mov.previous_certificado_calibracao || '').toLowerCase();
         if (
           !itemName.includes(searchLower) &&
           !dest.includes(searchLower) &&
-          !batch.includes(searchLower)
+          !batch.includes(searchLower) &&
+          !certificate.includes(searchLower) &&
+          !previousCertificate.includes(searchLower)
         )
           return false;
       }
@@ -1016,43 +908,16 @@ export default function MedicationControlModule({
     const total = movements.length;
     const entries = movements.filter((m) => m.type === 'in').length;
     const exits = movements.filter((m) => m.type === 'out').length;
-    const discards = movements.filter((m) => m.type === 'discard').length;
-
-    const itemCount: { [key: string]: number } = {};
-    movements.forEach((m) => {
-      const key = m.item_id;
-      itemCount[key] = (itemCount[key] || 0) + m.quantity;
-    });
-
-    const topItems = Object.entries(itemCount)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([id, count]) => {
-        const item = items.find((i) => i.id === id);
-        return { name: item?.name || 'Item removido', count };
-      });
-
-    const destCount: { [key: string]: number } = {};
-    movements
-      .filter((m) => m.type === 'out' && m.destination)
-      .forEach((m) => {
-        const dest = m.destination!;
-        destCount[dest] = (destCount[dest] || 0) + m.quantity;
-      });
-
-    const topDestinations = Object.entries(destCount)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([dest, count]) => ({ dest, count }));
-
-    return { total, entries, exits, discards, topItems, topDestinations };
-  }, [movements, items]);
+    return { total, entries, exits };
+  }, [movements]);
 
   // ==================== MOVIMENTAÇÕES DO ITEM ====================
   const itemMovements = useMemo(() => {
     if (!selectedItemId) return [];
     return movements.filter((m) => m.item_id === selectedItemId);
   }, [movements, selectedItemId]);
+
+  const selectedItem = items.find((item) => item.id === selectedItemId);
 
   // ==================== STAT CARD ====================
   const StatCard = ({ icon, value, label, color }: any) => (
@@ -1479,7 +1344,7 @@ export default function MedicationControlModule({
         <input
           ref={inputRef}
           type="text"
-          placeholder="Buscar por nome, lote ou localização..."
+          placeholder="Buscar por nome, lote, certificado ou localização..."
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           style={{
@@ -1552,7 +1417,7 @@ export default function MedicationControlModule({
               marginLeft: '8px',
             }}
           >
-            (agrupados por nome + lote)
+            (agrupados por nome e lote ou certificado)
           </span>
         </h3>
 
@@ -1582,7 +1447,7 @@ export default function MedicationControlModule({
 
               return (
                 <div
-                  key={group.name}
+                  key={JSON.stringify([group.name, group.location, group.category])}
                   style={{
                     background: colors.bgPage,
                     borderRadius: '8px',
@@ -1663,7 +1528,7 @@ export default function MedicationControlModule({
                             borderRadius: '4px',
                           }}
                         >
-                          {group.batches.length} lote(s)
+                          {group.batches.length} {group.category === 'equipamento' ? 'certificado(s)' : 'lote(s)'}
                         </span>
                       </div>
                     </div>
@@ -1911,8 +1776,28 @@ export default function MedicationControlModule({
                                 >
                                   <i className="fas fa-history"></i>
                                 </button>
+                                {item.category === 'equipamento' && (
+                                  <button
+                                    title="Atualizar calibração"
+                                    onClick={() => {
+                                      resetForm();
+                                      setFormEquipmentCertificate(item.certificado_calibracao || '');
+                                      setFormEquipmentCalibrationDate(item.data_calibragem || '');
+                                      setFormEquipmentNextCalibrationDate(item.data_proxima_calibracao || '');
+                                      setCalibrationItemId(item.id);
+                                    }}
+                                    style={{
+                                      padding: '4px 12px', background: colors.primary,
+                                      color: colors.white, border: 'none', borderRadius: '4px',
+                                      fontSize: '11px', cursor: 'pointer',
+                                    }}
+                                  >
+                                    <i className="fas fa-certificate"></i> Calibração
+                                  </button>
+                                )}
                                 <button
                                   onClick={() => handleDeleteItem(item.id)}
+                                  title="Arquivar item"
                                   style={{
                                     padding: '4px 12px',
                                     background: colors.danger,
@@ -1952,6 +1837,53 @@ export default function MedicationControlModule({
       {/* ==================== MODAIS (mantidos os mesmos) ==================== */}
       {/* Os modais permanecem idênticos ao original, apenas com estilos ajustados */}
       {/* Para evitar repetição excessiva, mantive a estrutura original dos modais */}
+
+      {calibrationItemId !== null && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)',
+          zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="calibration-title" style={{
+            background: colors.bgCard, padding: '28px', width: '90%', maxWidth: '520px',
+            maxHeight: '85vh', overflowY: 'auto', borderRadius: '8px',
+          }}>
+            <h2 id="calibration-title">Atualizar calibração</h2>
+            <p>{items.find((item) => item.id === calibrationItemId)?.name}</p>
+            {error && <p role="alert" style={{ color: colors.danger }}>{error}</p>}
+            <label style={{ display: 'block', marginTop: 12 }}>
+              Número do certificado *
+              <input value={formEquipmentCertificate} onChange={(e) => setFormEquipmentCertificate(e.target.value)}
+                style={{ display: 'block', width: '100%', padding: 10 }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 12 }}>
+              Novo documento (PDF, JPG ou PNG, até 20 MB) *
+              <input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                onChange={(e) => setFormEquipmentCertificateFile(e.currentTarget.files?.[0] || null)}
+                style={{ display: 'block', width: '100%', padding: 10 }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 12 }}>
+              Data da calibragem *
+              <input type="date" value={formEquipmentCalibrationDate}
+                onChange={(e) => setFormEquipmentCalibrationDate(e.target.value)}
+                style={{ display: 'block', width: '100%', padding: 10 }} />
+            </label>
+            <label style={{ display: 'block', marginTop: 12 }}>
+              Próxima calibração *
+              <input type="date" value={formEquipmentNextCalibrationDate}
+                onChange={(e) => setFormEquipmentNextCalibrationDate(e.target.value)}
+                style={{ display: 'block', width: '100%', padding: 10 }} />
+            </label>
+            <div style={{ display: 'flex', gap: 12, marginTop: 20 }}>
+              <button onClick={handleCalibration} disabled={saving} style={{
+                padding: '10px 20px', background: colors.primary, color: colors.white,
+                border: 0, cursor: 'pointer',
+              }}>{saving ? 'Salvando...' : 'Salvar calibração'}</button>
+              <button onClick={() => { setCalibrationItemId(null); resetForm(); }} disabled={saving}
+                style={{ padding: '10px 20px', cursor: 'pointer' }}>Cancelar</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showAddModal && (
         <div
@@ -2020,6 +1952,7 @@ export default function MedicationControlModule({
                 ? `Adicione um novo lote para "${formName}"`
                 : 'Preencha os dados do novo medicamento:'}
             </p>
+            {error && <p role="alert" style={{ color: colors.danger }}>{error}</p>}
 
             {formCategory === 'medicamento' && (
             <div style={{ marginBottom: '16px' }}>
@@ -2614,8 +2547,9 @@ export default function MedicationControlModule({
                 color: colors.textSecondary,
               }}
             >
-              Informe os dados da saída do medicamento:
+              Informe os dados da saída do {selectedItem?.category === 'equipamento' ? 'equipamento' : 'medicamento'}:
             </p>
+            {error && <p role="alert" style={{ color: colors.danger }}>{error}</p>}
 
             {items.find((i) => i.id === selectedItemId) && (
               <div
@@ -2629,7 +2563,7 @@ export default function MedicationControlModule({
               >
                 <div style={{ fontSize: '13px', color: colors.textSecondary }}>
                   <strong style={{ color: colors.textPrimary }}>
-                    Medicamento:
+                    {selectedItem?.category === 'equipamento' ? 'Equipamento:' : 'Medicamento:'}
                   </strong>{' '}
                   {items.find((i) => i.id === selectedItemId)?.name}
                 </div>
@@ -2640,9 +2574,12 @@ export default function MedicationControlModule({
                     marginTop: '4px',
                   }}
                 >
-                  <strong style={{ color: colors.textPrimary }}>Lote:</strong>{' '}
-                  {items.find((i) => i.id === selectedItemId)?.batch ||
-                    'Sem lote'}
+                  <strong style={{ color: colors.textPrimary }}>
+                    {selectedItem?.category === 'equipamento' ? 'Certificado:' : 'Lote:'}
+                  </strong>{' '}
+                  {selectedItem?.category === 'equipamento'
+                    ? selectedItem.certificado_calibracao || 'Sem certificado'
+                    : selectedItem?.batch || 'Sem lote'}
                 </div>
                 <div
                   style={{
@@ -2656,7 +2593,7 @@ export default function MedicationControlModule({
                   </strong>{' '}
                   {items.find((i) => i.id === selectedItemId)?.quantity}
                 </div>
-                <div
+                {selectedItem?.category !== 'equipamento' && <div
                   style={{
                     fontSize: '13px',
                     color: colors.textSecondary,
@@ -2669,7 +2606,7 @@ export default function MedicationControlModule({
                   {formatDate(
                     items.find((i) => i.id === selectedItemId)?.expiryDate || ''
                   )}
-                </div>
+                </div>}
               </div>
             )}
 
@@ -2701,16 +2638,18 @@ export default function MedicationControlModule({
               >
                 <option
                   value="send"
-                  disabled={isExpiryRestricted(
+                  disabled={selectedItem?.category !== 'equipamento' && isExpiryRestricted(
                     items.find((i) => i.id === selectedItemId)?.expiryDate || ''
                   )}
                 >
-                  Enviar para frente de serviço
+                  {selectedItem && isServiceFront(selectedItem.location, serviceFronts)
+                    ? 'Retornar para a base'
+                    : 'Enviar para frente de serviço'}
                 </option>
                 <option
                   value="discard"
                   disabled={
-                    !isExpiryRestricted(
+                    selectedItem?.category === 'equipamento' || !isExpiryRestricted(
                       items.find((i) => i.id === selectedItemId)?.expiryDate ||
                         ''
                     )
@@ -2768,7 +2707,49 @@ export default function MedicationControlModule({
 
             {outputAction === 'send' && (
               <>
-                <div style={{ marginBottom: '14px' }}>
+                {selectedItem?.category === 'equipamento' ? (
+                  <div style={{ marginBottom: '14px' }}>
+                    <label
+                      htmlFor="equipment-certificate-selection"
+                      style={{
+                        display: 'block',
+                        marginBottom: '6px',
+                        fontWeight: 600,
+                        fontSize: '13px',
+                        color: colors.textPrimary,
+                      }}
+                    >
+                      Número do certificado *
+                    </label>
+                    <select
+                      id="equipment-certificate-selection"
+                      value={String(selectedItem.id)}
+                      onChange={(e) => {
+                        const selected = availableEquipmentCertificates(items, selectedItem)
+                          .find((item) => String(item.id) === e.target.value);
+                        if (!selected) return;
+                        setSelectedItemId(selected.id);
+                        setOutputQuantity(1);
+                        setError(null);
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '10px 12px',
+                        borderRadius: '6px',
+                        border: `1px solid ${colors.border}`,
+                        fontSize: '14px',
+                        background: colors.white,
+                        color: colors.textPrimary,
+                      }}
+                    >
+                      {availableEquipmentCertificates(items, selectedItem).map((item) => (
+                        <option key={item.id} value={String(item.id)}>
+                          {item.certificado_calibracao || 'Sem certificado'} — Qtd: {item.quantity} (ID: {item.id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : <div style={{ marginBottom: '14px' }}>
               <label
                 style={{
                   display: 'block',
@@ -2782,9 +2763,8 @@ export default function MedicationControlModule({
               </label>
               <input
                 type="text"
-                placeholder="Ex: LOTE-2024-001"
-                value={outputBatch}
-                onChange={(e) => setOutputBatch(e.target.value)}
+                value={selectedItem?.batch || 'Sem lote'}
+                readOnly
                 style={{
                   width: '100%',
                   padding: '10px 12px',
@@ -2794,7 +2774,7 @@ export default function MedicationControlModule({
                   outline: 'none',
                 }}
               />
-                </div>
+                </div>}
 
                 <div style={{ marginBottom: '14px' }}>
               <label
@@ -2806,7 +2786,7 @@ export default function MedicationControlModule({
                   color: colors.textPrimary,
                 }}
               >
-                Frente de Serviço (Destino) *
+                Destino *
               </label>
               <select
                 value={outputDestination}
@@ -2823,7 +2803,12 @@ export default function MedicationControlModule({
                 }}
               >
                 <option value="">Selecione...</option>
-                {serviceFronts
+                {selectedItem && isServiceFront(selectedItem.location, serviceFronts) ? (
+                  <>
+                    <option value={BASE_INVENTORY_LOCATION}>Inventário da base</option>
+                    <option value={BASE_EMERGENCY_KIT_LOCATION}>Kit de emergência da base</option>
+                  </>
+                ) : serviceFronts
                   .filter((front) => front !== 'Outro')
                   .map((front) => (
                     <option key={front} value={front}>
@@ -2983,14 +2968,15 @@ export default function MedicationControlModule({
                   color: colors.textSecondary,
                 }}
               >
-                Medicamento:{' '}
+                {selectedItem?.category === 'equipamento' ? 'Equipamento:' : 'Medicamento:'}{' '}
                 <strong style={{ color: colors.textPrimary }}>
                   {items.find((i) => i.id === selectedItemId)?.name}
                 </strong>
-                {' • '}Lote:{' '}
+                {' • '}{selectedItem?.category === 'equipamento' ? 'Certificado:' : 'Lote:'}{' '}
                 <strong style={{ color: colors.textPrimary }}>
-                  {items.find((i) => i.id === selectedItemId)?.batch ||
-                    'Sem lote'}
+                  {selectedItem?.category === 'equipamento'
+                    ? selectedItem.certificado_calibracao || 'Sem certificado'
+                    : selectedItem?.batch || 'Sem lote'}
                 </strong>
                 {' • '}Estoque:{' '}
                 <strong style={{ color: colors.textPrimary }}>
@@ -3072,6 +3058,10 @@ export default function MedicationControlModule({
                               ></i>{' '}
                               Descarte
                             </>
+                          ) : mov.type === 'calibration' ? (
+                            <>Calibração</>
+                          ) : mov.type === 'removed' ? (
+                            <>Arquivamento</>
                           ) : (
                             <>
                               <i
@@ -3103,6 +3093,19 @@ export default function MedicationControlModule({
                             }}
                           >
                             → {mov.destination}
+                          </span>
+                        )}
+                        {mov.source && <span style={{ marginLeft: 10, fontSize: 12 }}>Origem: {mov.source}</span>}
+                        {mov.certificado_calibracao && (
+                          <span style={{ marginLeft: 10, fontSize: 12 }}>
+                            Certificado: {mov.certificado_calibracao}
+                            {mov.certificado_url && <> · <a href={mov.certificado_url} target="_blank" rel="noreferrer">Abrir</a></>}
+                          </span>
+                        )}
+                        {(mov.previous_certificado_calibracao || mov.previous_certificado_url) && (
+                          <span style={{ marginLeft: 10, fontSize: 12 }}>
+                            Certificado anterior: {mov.previous_certificado_calibracao}
+                            {mov.previous_certificado_url && <> · <a href={mov.previous_certificado_url} target="_blank" rel="noreferrer">Abrir</a></>}
                           </span>
                         )}
                         {mov.batch && (
@@ -3399,7 +3402,7 @@ export default function MedicationControlModule({
             >
               <input
                 type="text"
-                placeholder="Buscar por item, lote ou destino..."
+                placeholder="Buscar por item, lote, certificado ou destino..."
                 value={historySearchTerm}
                 onChange={(e) => setHistorySearchTerm(e.target.value)}
                 style={{
@@ -3437,6 +3440,8 @@ export default function MedicationControlModule({
                 <option value="in">Entradas</option>
                 <option value="out">Envios</option>
                 <option value="discard">Descartes</option>
+                <option value="calibration">Calibrações</option>
+                <option value="removed">Arquivamentos</option>
               </select>
               <select
                 value={historyFilterDestination}
@@ -3597,6 +3602,10 @@ export default function MedicationControlModule({
                                 ></i>{' '}
                                 Descarte
                               </>
+                            ) : mov.type === 'calibration' ? (
+                              <>Calibração</>
+                            ) : mov.type === 'removed' ? (
+                              <>Arquivamento</>
                             ) : (
                               <>
                                 <i
@@ -3626,6 +3635,19 @@ export default function MedicationControlModule({
                               }}
                             >
                               → {mov.destination}
+                            </span>
+                          )}
+                          {mov.source && <span style={{ fontSize: 12 }}>Origem: {mov.source}</span>}
+                          {mov.certificado_calibracao && (
+                            <span style={{ fontSize: 12 }}>
+                              Certificado: {mov.certificado_calibracao}
+                              {mov.certificado_url && <> · <a href={mov.certificado_url} target="_blank" rel="noreferrer">Abrir</a></>}
+                            </span>
+                          )}
+                          {(mov.previous_certificado_calibracao || mov.previous_certificado_url) && (
+                            <span style={{ fontSize: 12 }}>
+                              Certificado anterior: {mov.previous_certificado_calibracao}
+                              {mov.previous_certificado_url && <> · <a href={mov.previous_certificado_url} target="_blank" rel="noreferrer">Abrir</a></>}
                             </span>
                           )}
                           {mov.batch && (

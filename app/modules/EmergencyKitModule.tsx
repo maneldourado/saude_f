@@ -298,6 +298,7 @@ export default function MedicationControlModule({
   const [, setOutputBatch] = useState('');
   const [outputNotes, setOutputNotes] = useState('');
   const [calibrationItemId, setCalibrationItemId] = useState<number | null>(null);
+  const [medicationSearch, setMedicationSearch] = useState('');
   const operationRef = useRef<{ fingerprint: string; id: string } | null>(null);
 
   const inventoryRequest = async (body: Record<string, unknown>, fingerprint = JSON.stringify(body)) => {
@@ -553,6 +554,7 @@ export default function MedicationControlModule({
   // ==================== RESET FORM ====================
   const resetForm = useCallback(() => {
     setFormName('');
+    setMedicationSearch('');
     setFormCategory('medicamento');
     setFormQuantity(1);
     setFormExpiryDate('');
@@ -1967,6 +1969,20 @@ export default function MedicationControlModule({
               >
                 Medicamento *
               </label>
+              <input
+                type="search"
+                aria-label="Pesquisar medicamento"
+                placeholder="Pesquisar medicamento..."
+                value={medicationSearch}
+                onChange={(e) => setMedicationSearch(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  marginBottom: '8px',
+                  border: `1px solid ${colors.border}`,
+                  fontSize: '14px',
+                }}
+              />
               <select
                 value={formCategory === 'medicamento' ? formName : ''}
                 onChange={(e) => handleMedicationSelect(e.target.value)}
@@ -1980,7 +1996,12 @@ export default function MedicationControlModule({
                 }}
               >
                 <option value="">Selecione um medicamento cadastrado</option>
-                {MEDICATION_CATALOG.map((name) => (
+                {MEDICATION_CATALOG.filter((name) =>
+                  name === formName ||
+                  name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes(
+                    medicationSearch.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+                  )
+                ).map((name) => (
                   <option key={name} value={name}>
                     {name}
                   </option>
@@ -2082,6 +2103,7 @@ export default function MedicationControlModule({
                   onChange={(e) => {
                     setFormCategory(e.target.value);
                     setFormName('');
+                    setMedicationSearch('');
                     setFormExpiryDate('');
                     setFormBatch('');
                     setFormEquipmentCertificate('');

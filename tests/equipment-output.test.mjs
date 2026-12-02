@@ -191,6 +191,7 @@ test('history resolves legacy item names and displays certificate snapshots', as
       certificado_calibracao: 'CERT-OLD', created_at: '2026-01-01T12:00:00Z',
     }],
   });
+
   state[11] = false;
   state[13] = true;
   render();
@@ -200,4 +201,28 @@ test('history resolves legacy item names and displays certificate snapshots', as
   assert.match(text(tree), /Monitor/);
   assert.match(text(tree), /CERT-OLD/);
   assert.doesNotMatch(text(tree), /Item removido/);
+});
+
+test('medication search filters the catalog without losing the selection', () => {
+  const { render, state } = renderOutput([], null);
+  state[11] = false;
+  state[10] = true;
+  let tree = render();
+  const search = findElements(tree, (element) => element.props['aria-label'] === 'Pesquisar medicamento')[0];
+  search.props.onChange({ target: { value: 'alcool' } });
+  tree = render();
+  let select = findElements(tree, (element) => element.type === 'select' &&
+    text(element).includes('Selecione um medicamento cadastrado'))[0];
+  assert.match(text(select), /Álcool 70%/);
+  assert.doesNotMatch(text(select), /Aspirina/);
+  select.props.onChange({ target: { value: 'Álcool 70% 100 ml' } });
+  tree = render();
+  findElements(tree, (element) => element.props['aria-label'] === 'Pesquisar medicamento')[0]
+    .props.onChange({ target: { value: 'aspirina' } });
+  tree = render();
+  select = findElements(tree, (element) => element.type === 'select' &&
+    text(element).includes('Selecione um medicamento cadastrado'))[0];
+  assert.equal(select.props.value, 'Álcool 70% 100 ml');
+  assert.match(text(select), /Álcool 70%/);
+  assert.match(text(select), /Aspirina/);
 });

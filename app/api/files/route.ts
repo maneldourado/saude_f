@@ -1,14 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { NextResponse } from 'next/server';
+import { EQUIPMENT_FILE_BUCKET, getStorageBucket, isFileBucket } from '../../lib/fileBuckets';
 import { canAccessModule, FILE_BUCKET_WRITE_MODULES } from '../../lib/modulePermissions';
 import { getAuthenticatedUser } from '../../lib/server/auth';
 import { getDatabasePool } from '../../lib/server/database';
-import { getStorageClient, STORAGE_BUCKET } from '../../lib/server/storage';
+import { getStorageClient } from '../../lib/server/storage';
 
 export const runtime = 'nodejs';
 
-const BUCKETS = new Set(['atestados', 'certificados', 'medicamentos', 'documentos', 'pre-mer-pdfs', 'refeicoes']);
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 function validKey(key: string) {
@@ -57,10 +57,9 @@ export async function POST(request: Request) {
 
   try {
     const pool = getDatabasePool();
-    const storage = getStorageClient().storage.from(STORAGE_BUCKET);
     if (body.action === 'prepare') {
       const { bucket, key, name, size, upsert } = body;
-      if (typeof bucket !== 'string' || !BUCKETS.has(bucket) ||
+      if (typeof bucket !== 'string' || !isFileBucket(bucket) ||
           typeof key !== 'string' || !validKey(key) ||
           typeof name !== 'string' || name.length > 255 ||
           typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 ||
@@ -75,7 +74,9 @@ export async function POST(request: Request) {
       const url = process.env.SUPABASE_URL;
       const anonKey = getPublicKey();
       if (!url) throw new Error('Configure SUPABASE_URL.');
-      const bucketInfo = await getStorageClient().storage.getBucket(STORAGE_BUCKET);
+      const storageBucket = getStorageBucket(bucket);
+      const storageClient = getStorageClient();
+      const bucketInfo = await storageClient.storage.getBucket(storageBucket);
       if (bucketInfo.error) throw bucketInfo.error;
       const sizeLimit = Number(bucketInfo.data.file_size_limit);
       if (bucketInfo.data.public || !Number.isSafeInteger(sizeLimit) ||
@@ -83,6 +84,7 @@ export async function POST(request: Request) {
         throw new Error('O bucket deve ser privado e ter limite de arquivo de até 20 MB.');
       }
       const id = randomUUID();
+      const storage = storageClient.storage.from(storageBucket);
       const { data, error } = await storage.createSignedUploadUrl(id);
       if (error) throw error;
       await pool.query(
@@ -90,7 +92,7 @@ export async function POST(request: Request) {
          VALUES ($1, $2, $3, $4, $5, $6, now() + interval '30 minutes')`,
         [id, user.id, bucket, key, path.basename(name).slice(0, 255) || 'arquivo', upsert]
       );
-      return NextResponse.json({ id, token: data.token, url, anonKey });
+      return NextResponse.json({ id, token: data.token, url, anonKey, storageBucket });
     }
 
     if (body.action === 'finish' && typeof body.id === 'string' &&
@@ -113,6 +115,7 @@ export async function POST(request: Request) {
           await connection.query('ROLLBACK');
           return NextResponse.json({ error: 'Sem permissão para acessar este módulo.' }, { status: 403 });
         }
+        const storage = getStorageClient().storage.from(getStorageBucket(pending.bucket));
         const { data, error } = await storage.download(body.id);
         if (error) throw error;
         if (data.size === 0 || data.size > MAX_FILE_BYTES) {
@@ -121,7 +124,8 @@ export async function POST(request: Request) {
         }
         const bytes = Buffer.from(await data.arrayBuffer());
         const type = contentType(bytes);
-        if (pending.bucket === 'medicamentos' && !['application/pdf', 'image/jpeg', 'image/png'].includes(type)) {
+        if ((pending.bucket === 'medicamentos' || pending.bucket === EQUIPMENT_FILE_BUCKET) &&
+            !['application/pdf', 'image/jpeg', 'image/png'].includes(type)) {
           await connection.query('ROLLBACK');
           return NextResponse.json({ error: 'O certificado deve ser um arquivo PDF, JPG ou PNG válido.' }, { status: 415 });
         }
@@ -178,7 +182,7 @@ export async function DELETE(request: Request) {
   } catch {
     return NextResponse.json({ error: 'Corpo da solicitação inválido.' }, { status: 400 });
   }
-  if (!body || typeof body.bucket !== 'string' || !BUCKETS.has(body.bucket) ||
+  if (!body || typeof body.bucket !== 'string' || !isFileBucket(body.bucket) ||
       !Array.isArray(body.paths) || body.paths.length > 100 ||
       body.paths.some((key) => typeof key !== 'string' || !validKey(key))) {
     return NextResponse.json({ error: 'Caminhos inválidos.' }, { status: 400 });
@@ -188,7 +192,7 @@ export async function DELETE(request: Request) {
   }
   try {
     const pool = getDatabasePool();
-    const storage = getStorageClient().storage.from(STORAGE_BUCKET);
+    const storage = getStorageClient().storage.from(getStorageBucket(body.bucket));
     const removed: { name: string }[] = [];
     for (const key of body.paths as string[]) {
       const { rows } = await pool.query(

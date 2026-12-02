@@ -3,6 +3,7 @@
 
 import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { localDataStore } from '../lib/localDataStore';
+import { EQUIPMENT_FILE_BUCKET } from '../lib/fileBuckets';
 import LoadingIndicator from '../components/LoadingIndicator';
 
 // Paleta de cores consistente com o restante do sistema
@@ -572,12 +573,12 @@ export default function MedicationControlModule({
           .toString(36)
           .slice(2)}.${extension}`;
         const { error: uploadError } = await localDataStore.storage
-          .from('medicamentos')
+          .from(EQUIPMENT_FILE_BUCKET)
           .upload(fileKey, certificateFile);
         if (uploadError) throw uploadError;
         uploadedCertificateKey = fileKey;
         certificateUrl = localDataStore.storage
-          .from('medicamentos')
+          .from(EQUIPMENT_FILE_BUCKET)
           .getPublicUrl(fileKey).data.publicUrl;
       }
 
@@ -725,7 +726,7 @@ export default function MedicationControlModule({
       if (uploadedCertificateKey && !itemPersisted) {
         try {
           const { error: cleanupError } = await localDataStore.storage
-            .from('medicamentos')
+            .from(EQUIPMENT_FILE_BUCKET)
             .remove([uploadedCertificateKey]);
           if (cleanupError) {
             console.error(

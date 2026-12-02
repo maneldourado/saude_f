@@ -5,7 +5,7 @@ Sistema Next.js de saúde ocupacional, usando PostgreSQL e armazenamento privado
 ## Preparação do Supabase
 
 1. Crie um projeto Supabase. No **SQL Editor**, execute `database/supabase.sql` uma única vez em um projeto vazio. O schema `continental` é privado e não deve ser exposto pela Data API. O script não copia dados do MySQL.
-2. Em **Storage**, crie um bucket **privado** chamado `continental-private`, com limite por arquivo de 20 MB (20971520 bytes). Não crie políticas públicas de acesso ao bucket. A aplicação recusará uploads se o bucket for público ou seu limite for maior.
+2. Em **Storage**, crie dois buckets **privados**, `continental-private` e `medicamentos-equipamentos`, ambos com limite por arquivo de 20 MB (20971520 bytes). O segundo recebe novos certificados de equipamentos do Controle de medicamentos; certificados antigos continuam no primeiro. Não crie políticas públicas de acesso aos buckets. A aplicação recusará uploads se o bucket de destino for público ou seu limite for maior.
 3. Em **Connect**, copie a conexão PostgreSQL do **Transaction pooler**, apropriada para Vercel. Substitua a senha e codifique caracteres especiais da senha na URL. Não acrescente parâmetros SSL à URL; a aplicação exige TLS com verificação de certificado. Se necessário, copie o certificado CA do projeto para `SUPABASE_DB_CA`, como texto PEM.
 4. Em **Project Settings → API Keys**, obtenha a URL, a chave publicável/anon e a chave secreta/service role. A chave secreta e a URL do banco são exclusivas do servidor: nunca use o prefixo `NEXT_PUBLIC_` nem as publique. A chave anon é pública e é usada no navegador apenas para uploads autorizados por URL assinada.
 5. Copie `.env.example` para `.env.local` e configure:
@@ -38,7 +38,7 @@ Esta alteração não migra automaticamente os registros, contas nem arquivos ex
 - As consultas são feitas no servidor, com parâmetros e permissões da aplicação. O schema privado não concede acesso aos papéis `anon` e `authenticated`.
 - O cookie de sessão é assinado, `HttpOnly`, `SameSite=Strict`, com validade de 8 horas. As senhas continuam armazenadas com scrypt.
 - O navegador recebe uma URL de upload assinada para um único arquivo e envia o conteúdo diretamente ao Supabase; o servidor valida o arquivo e registra seus metadados. O acesso para leitura continua autenticado. Não exponha a chave service role.
-- Uploads interrompidos ou recusados podem deixar objetos sem referência no bucket. Eles devem ser removidos por procedimento administrativo seguro, somente após a expiração das URLs assinadas e verificando que nenhum registro em `continental.app_files` os referencia.
+- Uploads interrompidos ou recusados podem deixar objetos sem referência nos buckets. Eles devem ser removidos por procedimento administrativo seguro, somente após a expiração das URLs assinadas e verificando que nenhum registro em `continental.app_files` os referencia.
 - Antes de usar dados médicos em produção, valide LGPD, contratos, controle de acesso, rate limiting, auditoria, retenção e backups. Configure HTTPS e não use dados reais para testes iniciais.
 
 ## Verificações

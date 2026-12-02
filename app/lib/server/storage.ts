@@ -2,8 +2,6 @@ import 'server-only';
 
 import { createClient } from '@supabase/supabase-js';
 
-export const STORAGE_BUCKET = 'continental-private';
-
 export function getStorageClient() {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;

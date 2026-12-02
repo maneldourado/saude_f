@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { isFileBucket } from './fileBuckets';
 
 type QueryResult = {
   data: any;
@@ -120,15 +121,6 @@ class LocalQuery implements PromiseLike<QueryResult> {
 }
 
 const FILE_MAX_BYTES = 20 * 1024 * 1024;
-const FILE_BUCKETS = new Set([
-  'atestados',
-  'certificados',
-  'medicamentos',
-  'documentos',
-  'pre-mer-pdfs',
-  'refeicoes',
-]);
-
 export const localDataStore = {
   from(table: string) {
     return new LocalQuery(table);
@@ -142,7 +134,7 @@ export const localDataStore = {
           file: Blob,
           options?: { upsert?: boolean; contentType?: string; cacheControl?: string }
         ): Promise<{ data: { path: string; fullPath: string }; error: Error | null }> {
-          if (!FILE_BUCKETS.has(bucket)) {
+          if (!isFileBucket(bucket)) {
             return { data: { path, fullPath: '' }, error: new Error('Pasta de arquivos não permitida.') };
           }
           if (file.size > FILE_MAX_BYTES) {
@@ -169,7 +161,7 @@ export const localDataStore = {
           const client = createClient(prepared.url, prepared.anonKey, {
             auth: { persistSession: false, autoRefreshToken: false },
           });
-          const upload = await client.storage.from('continental-private').uploadToSignedUrl(
+          const upload = await client.storage.from(prepared.storageBucket).uploadToSignedUrl(
             prepared.id, prepared.token, file, { contentType: 'application/octet-stream' }
           );
           if (upload.error) {

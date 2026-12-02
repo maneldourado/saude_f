@@ -1,3 +1,5 @@
+import { EQUIPMENT_FILE_BUCKET } from './fileBuckets';
+
 export const APP_MODULES = [
   { id: 'dashboard', label: 'Início', icon: 'fa-house' },
   { id: 'premer', label: 'Pré-mergulho', icon: 'fa-person-swimming' },
@@ -71,6 +73,7 @@ export const FILE_BUCKET_MODULES: Record<string, readonly AppModuleId[]> = {
   atestados: ['atestados', 'prontuario'],
   certificados: ['certificados', 'prontuario'],
   medicamentos: ['medicamentos'],
+  [EQUIPMENT_FILE_BUCKET]: ['medicamentos'],
   documentos: ['toxicologico', 'prontuario'],
   'pre-mer-pdfs': ['premer', 'prontuario'],
   refeicoes: ['refeicao'],
@@ -83,6 +86,7 @@ export const FILE_BUCKET_WRITE_MODULES: Record<
   atestados: ['atestados'],
   certificados: ['certificados'],
   medicamentos: ['medicamentos'],
+  [EQUIPMENT_FILE_BUCKET]: ['medicamentos'],
   documentos: ['toxicologico'],
   'pre-mer-pdfs': ['premer'],
   refeicoes: ['refeicao'],

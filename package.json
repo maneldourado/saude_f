@@ -11,7 +11,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test:supabase": "node --test tests/supabase-schema.test.mjs",
+    "test:supabase": "node --test tests/supabase-schema.test.mjs tests/storage-routing.test.mjs",
     "create-user": "node scripts/create-user.mjs",
     "electron:dev": "NODE_ENV=development electron electron/main.js",
     "electron:dev:no-build": "electron electron/main.js",

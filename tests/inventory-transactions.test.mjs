@@ -11,6 +11,8 @@ const read = promisify(readFile);
 let db;
 let failMovement = false;
 let post;
+let dataPost;
+let currentUser;
 
 before(async () => {
   db = await PGlite.create();
@@ -24,7 +26,7 @@ before(async () => {
   const mocks = {
     'next/server': { NextResponse: { json: (body, options) => ({ body, status: options?.status || 200 }) } },
     '../../lib/modulePermissions': { canAccessModule: (permissions) => permissions.includes('medicamentos') },
-    '../../lib/server/auth': { getAuthenticatedUser: async () => ({ id: 1, permissions: ['medicamentos'] }) },
+    '../../lib/server/auth': { getAuthenticatedUser: async () => currentUser },
     '../../lib/server/database': { getDatabasePool: () => ({ connect: async () => ({
       query: async (sql, params) => {
         if (failMovement && sql.includes('INSERT INTO continental."movements"')) {
@@ -44,10 +46,34 @@ before(async () => {
     },
   });
   post = module.exports.POST;
+  const dataSource = readFileSync(new URL('../app/api/data/[table]/route.ts', import.meta.url), 'utf8');
+  const dataCode = ts.transpileModule(dataSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const dataModule = { exports: {} };
+  const dataMocks = {
+    'next/server': mocks['next/server'],
+    '../../../lib/modulePermissions': {
+      canAccessModule: () => true,
+      TABLE_READ_MODULES: { emergency_kits: ['medicamentos'], movements: ['medicamentos'] },
+      TABLE_WRITE_MODULES: { emergency_kits: ['medicamentos'], movements: ['medicamentos'] },
+    },
+    '../../../lib/server/auth': mocks['../../lib/server/auth'],
+    '../../../lib/server/database': { getDatabasePool: () => ({ query: (...args) => db.query(...args) }) },
+  };
+  runInNewContext(dataCode, {
+    module: dataModule, exports: dataModule.exports, console,
+    require: (name) => {
+      if (!(name in dataMocks)) throw new Error(`Unexpected dependency: ${name}`);
+      return dataMocks[name];
+    },
+  });
+  dataPost = dataModule.exports.POST;
 });
 
 beforeEach(async () => {
   failMovement = false;
+  currentUser = { id: 1, username: 'admin', displayName: 'Administrador', role: 'admin', permissions: ['medicamentos'] };
   await db.exec('DELETE FROM continental.movements; DELETE FROM continental.emergency_kits; DELETE FROM continental.app_files;');
 });
 after(async () => { await db?.close(); });
@@ -101,6 +127,11 @@ test('transferencia preserva certificado, registra as duas pontas e nao duplica 
   assert.equal(movements[0].payload.item_id, Number(stock[1].id));
   assert.equal(movements[1].payload.item_id, sourceId);
   assert.equal(movements[1].payload.certificado_calibracao, 'CERT-1');
+  for (const movement of movements) {
+    assert.equal(movement.payload.actor_id, 1);
+    assert.equal(movement.payload.actor_username, 'admin');
+    assert.equal(movement.payload.actor_name, 'Administrador');
+  }
   assert.equal((await request(transfer)).status, 400);
   assert.equal((await request({
     action: 'send', itemId: Number(stock[1].id), quantity: 2, destination: 'Inventário da base',
@@ -108,6 +139,65 @@ test('transferencia preserva certificado, registra as duas pontas e nao duplica 
   stock = await rows('emergency_kits');
   assert.equal(stock[0].payload.quantity, 3);
   assert.equal(stock[1].payload.quantity, 0);
+});
+
+test('somente administrador arquiva medicamento e usuario vem da sessao', async () => {
+  const sourceId = await item({
+    name: 'Medicamento', category: 'medicamento', quantity: 3, location: 'Inventário da base',
+    expiry_date: '2999-01-01', batch: 'A',
+  });
+  currentUser = { id: 2, username: 'operador', displayName: 'Operador', role: 'user', permissions: ['medicamentos'] };
+  const result = await request({ action: 'archive', itemId: sourceId, actor_id: 1, actor_name: 'Administrador' });
+  assert.equal(result.status, 403);
+  assert.notEqual((await rows('emergency_kits'))[0].payload.archived, true);
+  assert.equal((await rows('movements')).length, 0);
+  assert.equal((await request({
+    action: 'send', itemId: sourceId, quantity: 1, destination: 'Santos Scout',
+    actor_id: 1, actor_name: 'Administrador',
+  })).status, 200);
+  for (const movement of await rows('movements')) {
+    assert.equal(movement.payload.actor_id, 2);
+    assert.equal(movement.payload.actor_username, 'operador');
+    assert.equal(movement.payload.actor_name, 'Operador');
+  }
+  currentUser = { id: 1, username: 'admin', displayName: 'Administrador', role: 'admin', permissions: ['medicamentos'] };
+  assert.equal((await request({ action: 'archive', itemId: sourceId })).status, 200);
+  const history = await rows('movements');
+  assert.equal(history[2].payload.type, 'removed');
+  assert.equal(history[2].payload.actor_id, 1);
+});
+
+test('API generica impede alterar estoque ou historico para todos os perfis', async () => {
+  for (const role of ['user', 'admin']) {
+    currentUser.role = role;
+    for (const table of ['emergency_kits', 'movements']) {
+      for (const action of ['insert', 'update', 'delete']) {
+        const response = await dataPost(
+          { headers: { get: () => null }, json: async () => ({ action, payload: [{ actor_name: 'falso' }] }) },
+          { params: Promise.resolve({ table }) }
+        );
+        assert.equal(response.status, 403, `${role}: ${table} ${action}`);
+      }
+      const readResult = await dataPost(
+        { headers: { get: () => null }, json: async () => ({ action: 'select' }) },
+        { params: Promise.resolve({ table }) }
+      );
+      assert.equal(readResult.status, 200);
+    }
+  }
+});
+
+test('descarte registra usuario autenticado', async () => {
+  const sourceId = await item({
+    name: 'Medicamento', category: 'medicamento', quantity: 2, location: 'Inventário da base',
+    expiry_date: '2000-01-01', batch: 'A',
+  });
+  currentUser = { id: 2, username: 'operador', displayName: 'Operador', role: 'user', permissions: ['medicamentos'] };
+  assert.equal((await request({ action: 'discard', itemId: sourceId, quantity: 1 })).status, 200);
+  const [movement] = await rows('movements');
+  assert.equal(movement.payload.type, 'discard');
+  assert.equal(movement.payload.actor_id, 2);
+  assert.equal(movement.payload.actor_name, 'Operador');
 });
 
 test('falha no historico desfaz transferencia e cadastro', async () => {
@@ -145,7 +235,9 @@ test('calibracao vencida impede envio; renovar e arquivar preserva historico e c
   assert.equal(history[0].payload.previous_certificado_calibracao, 'CERT-1');
   assert.equal(history[0].payload.previous_certificado_url, equipment().certificado_url);
   assert.equal(history[0].payload.certificado_url, url);
+  assert.equal(history[0].payload.actor_username, 'admin');
   assert.equal(history[1].payload.type, 'removed');
+  assert.equal(history[1].payload.actor_username, 'admin');
   assert.equal((await request({ action: 'send', itemId: sourceId, quantity: 1, destination: 'Santos Scout' })).status, 400);
 });
 
@@ -165,6 +257,7 @@ test('cadastro de equipamento exige certificado armazenado e registra entrada', 
   assert.equal(stock[0].payload.certificado_url, url);
   assert.equal(history[0].payload.type, 'in');
   assert.equal(history[0].payload.certificado_calibracao, 'CERT-1');
+  assert.equal(history[0].payload.actor_username, 'admin');
 });
 
 test('envio mantem lote original e recusa mesma identificacao com validade diferente', async () => {

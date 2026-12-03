@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { PoolClient } from 'pg';
 import { canAccessModule } from '../../lib/modulePermissions';
-import { getAuthenticatedUser } from '../../lib/server/auth';
+import { getAuthenticatedUser, type AuthenticatedUser } from '../../lib/server/auth';
 import { getDatabasePool } from '../../lib/server/database';
 
 export const runtime = 'nodejs';
@@ -9,6 +9,7 @@ export const runtime = 'nodejs';
 type RecordData = Record<string, unknown>;
 
 class InventoryError extends Error {}
+class InventoryForbiddenError extends Error {}
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -110,9 +111,12 @@ function sameCertificate(a: RecordData, b: RecordData): boolean {
       .every((key) => (a[key] || null) === (b[key] || null));
 }
 
-async function execute(client: PoolClient, body: RecordData) {
+async function execute(client: PoolClient, body: RecordData, user: AuthenticatedUser) {
   const recordMovement = (payload: RecordData) =>
-    insert(client, 'movements', { ...payload, operation_id: body.operationId });
+    insert(client, 'movements', {
+      ...payload, operation_id: body.operationId,
+      actor_id: user.id, actor_username: user.username, actor_name: user.displayName,
+    });
   if (body.action === 'add') {
     const raw = body.item;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new InventoryError('Item inválido.');
@@ -163,6 +167,9 @@ async function execute(client: PoolClient, body: RecordData) {
   const itemId = id(body.itemId);
   const item = await getItem(client, itemId);
   if (body.action === 'archive') {
+    if (item.category === 'medicamento' && user.role !== 'admin') {
+      throw new InventoryForbiddenError('Somente administradores podem arquivar medicamentos.');
+    }
     await update(client, itemId, { archived: true });
     await recordMovement({
       item_id: itemId, type: 'removed', quantity: item.quantity, batch: item.batch || null,
@@ -269,11 +276,12 @@ export async function POST(request: Request) {
       await client.query('COMMIT');
       return NextResponse.json({ ok: true, replayed: true });
     }
-    await execute(client, body);
+    await execute(client, body, user);
     await client.query('COMMIT');
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (client) await client.query('ROLLBACK');
+    if (error instanceof InventoryForbiddenError) return NextResponse.json({ error: error.message }, { status: 403 });
     if (error instanceof InventoryError) return NextResponse.json({ error: error.message }, { status: 400 });
     console.error('Erro na operação de estoque:', error);
     return NextResponse.json({ error: 'Não foi possível concluir a operação de estoque.' }, { status: 500 });

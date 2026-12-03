@@ -71,10 +71,14 @@ interface Movement {
   certificado_url?: string;
   previous_certificado_calibracao?: string;
   previous_certificado_url?: string;
+  actor_id?: number;
+  actor_username?: string;
+  actor_name?: string;
 }
 
 interface MedicationControlModuleProps {
   styles: any;
+  isAdmin: boolean;
 }
 
 class InventoryRequestError extends Error {
@@ -236,6 +240,7 @@ interface GroupedItem {
 
 export default function MedicationControlModule({
   styles,
+  isAdmin,
 }: MedicationControlModuleProps) {
   // Estados principais
   const [items, setItems] = useState<MedicationItem[]>([]);
@@ -528,6 +533,9 @@ export default function MedicationControlModule({
           certificado_url: mov.certificado_url,
           previous_certificado_calibracao: mov.previous_certificado_calibracao,
           previous_certificado_url: mov.previous_certificado_url,
+          actor_id: mov.actor_id,
+          actor_username: mov.actor_username,
+          actor_name: mov.actor_name,
         }));
         setMovements(formattedMovements);
       }
@@ -904,12 +912,14 @@ export default function MedicationControlModule({
         const batch = (mov.batch || '').toLowerCase();
         const certificate = (mov.certificado_calibracao || '').toLowerCase();
         const previousCertificate = (mov.previous_certificado_calibracao || '').toLowerCase();
+        const actor = `${mov.actor_name || ''} ${mov.actor_username || ''}`.toLowerCase();
         if (
           !itemName.includes(searchLower) &&
           !dest.includes(searchLower) &&
           !batch.includes(searchLower) &&
           !certificate.includes(searchLower) &&
-          !previousCertificate.includes(searchLower)
+          !previousCertificate.includes(searchLower) &&
+          !actor.includes(searchLower)
         )
           return false;
       }
@@ -1817,7 +1827,7 @@ export default function MedicationControlModule({
                                     <i className="fas fa-certificate"></i> Calibração
                                   </button>
                                 )}
-                                <button
+                                {(isAdmin || item.category !== 'medicamento') && <button
                                   onClick={() => handleDeleteItem(item.id)}
                                   title="Arquivar item"
                                   style={{
@@ -1841,7 +1851,7 @@ export default function MedicationControlModule({
                                   }}
                                 >
                                   <i className="fas fa-trash-alt"></i>
-                                </button>
+                                </button>}
                               </div>
                             ))}
                           </div>
@@ -3216,6 +3226,10 @@ export default function MedicationControlModule({
                         {formatDateTime(mov.created_at)}
                       </span>
                     </div>
+                    <div style={{ marginTop: '6px', fontSize: '12px', color: colors.textSecondary }}>
+                      Usuário: {mov.actor_name || mov.actor_username || 'Não registrado'}
+                      {mov.actor_name && mov.actor_username && ` (${mov.actor_username})`}
+                    </div>
                     {mov.notes && (
                       <div
                         style={{
@@ -3485,7 +3499,7 @@ export default function MedicationControlModule({
             >
               <input
                 type="text"
-                placeholder="Buscar por item, lote, certificado ou destino..."
+                placeholder="Buscar por item, certificado, destino ou usuário..."
                 value={historySearchTerm}
                 onChange={(e) => setHistorySearchTerm(e.target.value)}
                 style={{
@@ -3755,6 +3769,10 @@ export default function MedicationControlModule({
                           >
                             {mov.item_name}
                           </span>
+                        </div>
+                        <div style={{ fontSize: '12px', color: colors.textSecondary, marginTop: '4px' }}>
+                          Usuário: {mov.actor_name || mov.actor_username || 'Não registrado'}
+                          {mov.actor_name && mov.actor_username && ` (${mov.actor_username})`}
                         </div>
                         {mov.notes && (
                           <div

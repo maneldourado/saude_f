@@ -29,7 +29,7 @@ function loadModule(path, mocks = {}, globals = {}) {
 const equipment = loadModule('../app/lib/equipmentInventory.ts');
 const fileBuckets = loadModule('../app/lib/fileBuckets.ts');
 
-function renderOutput(items, selectedId, fixtures = {}) {
+function renderOutput(items, selectedId, fixtures = {}, isAdmin = false) {
   const state = [];
   Object.assign(state, {
     0: items, 1: [], 2: ['Santos Scout'], 3: false,
@@ -87,7 +87,7 @@ function renderOutput(items, selectedId, fixtures = {}) {
   }, { fetch }).default;
   function render() {
     index = 0;
-    return component({ styles: {} });
+    return component({ styles: {}, isAdmin });
   }
   return { render, state, operations, runEffects: () => effect() };
 }
@@ -189,6 +189,10 @@ test('history resolves legacy item names and displays certificate snapshots', as
     movements: [{
       id: 20, item_id: 10, type: 'out', quantity: 1, destination: 'Santos Scout',
       certificado_calibracao: 'CERT-OLD', created_at: '2026-01-01T12:00:00Z',
+    }, {
+      id: 21, item_id: 10, type: 'in', quantity: 1,
+      actor_id: 2, actor_name: 'Operador', actor_username: 'operador',
+      created_at: '2026-01-01T12:00:00Z',
     }],
   });
 
@@ -200,7 +204,23 @@ test('history resolves legacy item names and displays certificate snapshots', as
   const tree = render();
   assert.match(text(tree), /Monitor/);
   assert.match(text(tree), /CERT-OLD/);
+  assert.match(text(tree), /Usuário: Operador \(operador\)/);
+  assert.match(text(tree), /Usuário: Não registrado/);
   assert.doesNotMatch(text(tree), /Item removido/);
+  state[13] = false;
+  state[12] = true;
+  state[14] = 10;
+  const individual = render();
+  assert.match(text(individual), /Usuário: Operador \(operador\)/);
+  assert.match(text(individual), /Usuário: Não registrado/);
+});
+
+test('only administrators see archive action on medications', () => {
+  const medicine = item(1, '', { category: 'medicamento', batch: 'A' });
+  const regularTree = renderOutput([medicine], null).render();
+  assert.equal(findElements(regularTree, (element) => element.props.title === 'Arquivar item').length, 0);
+  const adminTree = renderOutput([medicine], null, {}, true).render();
+  assert.equal(findElements(adminTree, (element) => element.props.title === 'Arquivar item').length, 1);
 });
 
 test('medication suggestions appear while typing and can be selected', () => {

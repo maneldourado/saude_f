@@ -242,7 +242,7 @@ function DashboardContent() {
         onRecordsUpdate={setBloodPressureRecords}
       />
     ),
-    medicamentos: <MedicationControlModule styles={styles} />,
+    medicamentos: <MedicationControlModule styles={styles} isAdmin={user?.role === 'admin'} />,
     toxicologico: <ToxicologicoModule employees={employees} styles={styles} />,
     certificados: <CertificadosModule />,
     atestados: <AtestadosModule styles={styles} />,

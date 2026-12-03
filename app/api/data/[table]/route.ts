@@ -148,6 +148,12 @@ export async function POST(
   if (!requiredModules || !canAccessModule(user.permissions, requiredModules)) {
     return NextResponse.json({ error: 'Sem permissão para acessar este módulo.' }, { status: 403 });
   }
+  if ((table === 'emergency_kits' || table === 'movements') && body.action !== 'select') {
+    return NextResponse.json(
+      { error: 'Operações de estoque e histórico devem ser realizadas pelo módulo de medicamentos.' },
+      { status: 403 }
+    );
+  }
   const isRestrictedMealUser =
     user.role !== 'admin' &&
     user.permissions.length === 1 &&

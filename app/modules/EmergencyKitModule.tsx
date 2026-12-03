@@ -1778,8 +1778,7 @@ export default function MedicationControlModule({
                                     }
                                   }}
                                 >
-                                  <i className="fas fa-arrow-right"></i>{' '}
-                                  {item.quantity}
+                                  Saída
                                 </button>
                                 <button
                                   onClick={() => {
@@ -1806,7 +1805,7 @@ export default function MedicationControlModule({
                                       colors.accent;
                                   }}
                                 >
-                                  <i className="fas fa-history"></i>
+                                  Histórico
                                 </button>
                                 {item.category === 'equipamento' && (
                                   <button

@@ -160,6 +160,22 @@ test('equipment with different or missing certificates is not merged', () => {
   assert.equal(equipment.sameEquipmentCertificate(item(1, 'CERT-1'), item(2, 'CERT-1')), true);
 });
 
+test('named output and history buttons retain their actions and stock restriction', () => {
+  const { render, state } = renderOutput([item(1, 'CERT-1')], null);
+  state[11] = false;
+  let tree = render();
+  const output = findElements(tree, (element) => element.type === 'button' && text(element) === 'Saída')[0];
+  assert.equal(output.props.disabled, false);
+  output.props.onClick();
+  assert.equal(state[14], 1);
+  assert.equal(state[11], true);
+  tree = render();
+  findElements(tree, (element) => element.type === 'button' && text(element) === 'Histórico')[0].props.onClick();
+  assert.equal(state[12], true);
+  const empty = renderOutput([item(2, 'CERT-2', { quantity: 0 })], null).render();
+  assert.equal(findElements(empty, (element) => element.type === 'button' && text(element) === 'Saída')[0].props.disabled, true);
+});
+
 test('equipment at a service front can be returned to a base stock', async () => {
   const { render, operations } = renderOutput([item(1, 'CERT-1', { location: 'Santos Scout' })], 1);
   let tree = render();
